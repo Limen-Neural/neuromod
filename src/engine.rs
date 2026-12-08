@@ -51,7 +51,7 @@ fn effective_inhibition_strength(strength: f32) -> f32 {
     if strength.is_finite() && strength >= 0.0 {
         strength
     } else {
-        0.0
+        default_inhibition_strength()
     }
 }
 
@@ -365,8 +365,8 @@ pub struct SpikingNetwork {
     pub stdp_config: RmStdpConfig,
     /// Membrane potential subtracted from each non-firing LIF cell when any
     /// LIF cell fires. Defaults to 0.05. Zero disables lateral inhibition.
-    /// Negative or non-finite values also disable the pass. Checkpoint writes
-    /// normalize those values to zero so JSON remains readable.
+    /// Negative or non-finite values fall back to 0.05. Checkpoint writes
+    /// use the same finite fallback so JSON remains readable.
     #[serde(
         default = "default_inhibition_strength",
         serialize_with = "serialize_inhibition_strength"
@@ -584,7 +584,7 @@ impl SpikingNetwork {
     ///    blocked steps.
     /// 7. If any LIF neuron spiked, subtract [`Self::inhibition_strength`] once
     ///    from each non-firing LIF cell and floor its membrane at zero.
-    ///    Zero, negative, and non-finite strengths skip this pass.
+    ///    Zero skips this pass; negative or non-finite strengths use 0.05.
     /// 8. R-STDP on LIF weights (`apply_stdp`): decay and accumulate every
     ///    [`crate::EligibilityTrace`] regardless of dopamine, then convert traces
     ///    into weight changes only when the dopamine-derived learning rate is
@@ -2152,10 +2152,12 @@ mod tests {
         for (strength, expected_strength) in [
             (0.125, 0.125),
             (0.0, 0.0),
+            (-0.0, 0.0),
             (0.05, 0.05),
-            (-0.125, 0.0),
-            (f32::NAN, 0.0),
-            (f32::INFINITY, 0.0),
+            (-0.125, 0.05),
+            (f32::NAN, 0.05),
+            (f32::INFINITY, 0.05),
+            (f32::NEG_INFINITY, 0.05),
         ] {
             let mut net = SpikingNetwork::with_dimensions(3, 0, 1);
             net.inhibition_strength = strength;
@@ -2194,7 +2196,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_inhibition_strength_saves_and_restores_disabled_behavior() {
+    fn invalid_inhibition_strength_saves_and_restores_its_effective_default() {
         let mods = NeuroModulators::default();
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.125] {
             let mut net = SpikingNetwork::with_dimensions(2, 0, 1);
@@ -2208,7 +2210,7 @@ mod tests {
 
             let json = serde_json::to_string(&net).unwrap();
             let mut restored: SpikingNetwork = serde_json::from_str(&json).unwrap();
-            assert_eq!(restored.inhibition_strength, 0.0);
+            assert_eq!(restored.inhibition_strength, 0.05);
             assert_eq!(
                 net.inhibition_strength.to_bits(),
                 invalid.to_bits(),
@@ -2219,7 +2221,7 @@ mod tests {
                 restored.step_with_rng(&[0.0], &mods, &mut rng).unwrap(),
                 [0]
             );
-            assert_eq!(restored.neurons[1].membrane_potential, 0.375);
+            assert_eq!(restored.neurons[1].membrane_potential, 0.375 - 0.05);
         }
     }
 

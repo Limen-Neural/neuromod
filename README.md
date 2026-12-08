@@ -437,8 +437,8 @@ with the other 0.8 fields.
 global subtraction. Set it to `0.0` to skip lateral inhibition, or use a
 positive finite strength to subtract that amount once from each non-firing
 LIF neuron whenever at least one LIF neuron spikes, flooring each affected
-membrane at zero. Negative and non-finite values disable inhibition; checkpoint writes
-normalize them to `0.0` to preserve that behavior in readable JSON.
+membrane at zero. Negative and non-finite values fall back to `0.05` for both stepping
+and checkpoint writes. Explicit zero remains off.
 
 Exhaustive `SpikingNetwork` literals need the new field or
 `..SpikingNetwork::default()`. Old self-describing checkpoints default to

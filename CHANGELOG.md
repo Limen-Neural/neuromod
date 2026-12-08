@@ -73,7 +73,8 @@ All notable changes to this project are documented in this file.
   inhibition or to a positive finite amount to subtract once from each
   non-firing neuron's membrane on any LIF spike. Both new networks and old
   self-describing checkpoints default to the previous `0.05`. Checkpoint
-  writes normalize invalid strengths to zero, preserving their disabled behavior. Exhaustive
+  writes and stepping use `0.05` for negative or non-finite strengths;
+  explicit zero remains off. Exhaustive
   `SpikingNetwork` literals need the new field or `..SpikingNetwork::default()`;
   re-encode older positional binary checkpoints (bincode/postcard).
 

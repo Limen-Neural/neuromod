@@ -210,7 +210,7 @@ impl fmt::Display for StepError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InputLenMismatch { expected, got } => {
-                write!(f, "expected {expected} input channels, got {got}")
+                write!(f, "expected {expected} input values, got {got}")
             }
             Self::NonFiniteStimulus { index, class } => {
                 write!(f, "non-finite stimulus at index {index}: {class}")
@@ -1372,6 +1372,38 @@ mod tests {
         net.reset();
         assert_eq!(net.neurons[0].refractory_remaining, 0);
         assert_eq!(net.neurons[0].refractory_steps, 2);
+    }
+
+    #[test]
+    fn direct_currents_enter_before_leak_and_preserve_refractory_holds() {
+        let mut net = SpikingNetwork::with_dimensions(1, 0, 1);
+        let neuron = &mut net.neurons[0];
+        neuron.pinned = true;
+        neuron.threshold = 10.0;
+        neuron.decay_rate = 0.25;
+        neuron.membrane_potential = 0.5;
+        neuron.refractory_steps = 2;
+        let mods = NeuroModulators::default();
+        let error = net.step_with_neuron_currents(&[], &mods).unwrap_err();
+        assert_eq!(error.to_string(), "expected 1 input values, got 0");
+        assert!(
+            net.step_with_neuron_currents(&[0.5], &mods)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(net.neurons[0].membrane_potential, 0.75);
+        net.neurons[0].threshold = 0.5;
+        assert_eq!(net.step_with_neuron_currents(&[0.5], &mods).unwrap(), [0]);
+        for remaining in [1, 0] {
+            assert!(
+                net.step_with_neuron_currents(&[10.0], &mods)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(net.neurons[0].refractory_remaining, remaining);
+            assert_eq!(net.neurons[0].membrane_potential, 0.0);
+        }
+        assert_eq!(net.step_with_neuron_currents(&[1.0], &mods).unwrap(), [0]);
     }
 
     #[test]
@@ -3688,7 +3720,7 @@ mod tests {
                 got: 2
             }
             .to_string(),
-            "expected 16 input channels, got 2"
+            "expected 16 input values, got 2"
         );
         assert_eq!(
             StepError::NonFiniteStimulus {

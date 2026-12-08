@@ -431,6 +431,19 @@ Self-describing checkpoints without these fields load with both values set to
 zero. Re-encode positional binary checkpoints (such as bincode/postcard) as
 with the other 0.8 fields.
 
+### 0.8 — configurable lateral inhibition
+
+`SpikingNetwork::inhibition_strength` defaults to the old `0.05`
+global subtraction. Set it to `0.0` to skip lateral inhibition, or use a
+positive finite strength to subtract that amount once from each non-firing
+LIF neuron whenever at least one LIF neuron spikes, flooring each affected
+membrane at zero. Negative and non-finite values disable inhibition; checkpoint writes
+normalize them to `0.0` to preserve that behavior in readable JSON.
+
+Exhaustive `SpikingNetwork` literals need the new field or
+`..SpikingNetwork::default()`. Old self-describing checkpoints default to
+`0.05`; re-encode positional binary checkpoints as with the other 0.8 fields.
+
 ### 0.7 — finite sparse GIF construction and stepping
 
 `GifLayerError` gains four variants: `NonFiniteParam { field, class }`,

@@ -47,6 +47,21 @@ fn default_inhibition_strength() -> f32 {
     0.05
 }
 
+fn effective_inhibition_strength(strength: f32) -> f32 {
+    if strength.is_finite() && strength >= 0.0 {
+        strength
+    } else {
+        0.0
+    }
+}
+
+fn serialize_inhibition_strength<S: serde::Serializer>(
+    strength: &f32,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_f32(effective_inhibition_strength(*strength))
+}
+
 /// Classification of a non-finite `f32` rejected by [`SpikingNetwork::step`].
 ///
 /// The error reports the class, not the payload: every NaN (any sign / quiet
@@ -350,8 +365,12 @@ pub struct SpikingNetwork {
     pub stdp_config: RmStdpConfig,
     /// Membrane potential subtracted from each non-firing LIF cell when any
     /// LIF cell fires. Defaults to 0.05. Zero disables lateral inhibition.
-    /// Negative or non-finite values also disable the pass.
-    #[serde(default = "default_inhibition_strength")]
+    /// Negative or non-finite values also disable the pass. Checkpoint writes
+    /// normalize those values to zero so JSON remains readable.
+    #[serde(
+        default = "default_inhibition_strength",
+        serialize_with = "serialize_inhibition_strength"
+    )]
     pub inhibition_strength: f32,
 }
 
@@ -563,7 +582,9 @@ impl SpikingNetwork {
     ///    A refractory neuron holds at zero, consumes one countdown step, and
     ///    does not fire. A new spike starts [`LifNeuron::refractory_steps`]
     ///    blocked steps.
-    /// 7. Lateral inhibition on non-firing LIF cells if anyone spiked.
+    /// 7. If any LIF neuron spiked, subtract [`Self::inhibition_strength`] once
+    ///    from each non-firing LIF cell and floor its membrane at zero.
+    ///    Zero, negative, and non-finite strengths skip this pass.
     /// 8. R-STDP on LIF weights (`apply_stdp`): decay and accumulate every
     ///    [`crate::EligibilityTrace`] regardless of dopamine, then convert traces
     ///    into weight changes only when the dopamine-derived learning rate is
@@ -869,14 +890,11 @@ impl SpikingNetwork {
             }
         }
 
-        if !spike_ids.is_empty()
-            && self.inhibition_strength > 0.0
-            && self.inhibition_strength.is_finite()
-        {
+        let strength = effective_inhibition_strength(self.inhibition_strength);
+        if !spike_ids.is_empty() && strength > 0.0 {
             for neuron in &mut self.neurons {
                 if !neuron.last_spike {
-                    neuron.membrane_potential =
-                        (neuron.membrane_potential - self.inhibition_strength).max(0.0);
+                    neuron.membrane_potential = (neuron.membrane_potential - strength).max(0.0);
                 }
             }
         }
@@ -2126,6 +2144,83 @@ mod tests {
         neuron.weights[0] = 2.0;
         neuron.refractory_steps = refractory_steps;
         network
+    }
+
+    #[test]
+    fn lateral_inhibition_uses_the_configured_strength_and_zero_skips_the_pass() {
+        let mods = NeuroModulators::default();
+        for (strength, expected_strength) in [
+            (0.125, 0.125),
+            (0.0, 0.0),
+            (0.05, 0.05),
+            (-0.125, 0.0),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+        ] {
+            let mut net = SpikingNetwork::with_dimensions(3, 0, 1);
+            net.inhibition_strength = strength;
+            for (neuron, potential) in net.neurons.iter_mut().zip([0.75, 0.375, -0.125]) {
+                neuron.pinned = true;
+                neuron.threshold = 0.5;
+                neuron.decay_rate = 0.0;
+                neuron.membrane_potential = potential;
+            }
+            let mut rng = StdRng::seed_from_u64(1567);
+            assert_eq!(net.step_with_rng(&[0.0], &mods, &mut rng).unwrap(), [0]);
+            assert_eq!(net.neurons[0].membrane_potential, 0.0);
+            assert_eq!(net.neurons[1].membrane_potential, 0.375 - expected_strength);
+            // Negative membrane is allowed in magnitude mode. Zero must skip
+            // even the pass's floor, rather than subtract zero then clamp.
+            let expected = if expected_strength > 0.0 { 0.0 } else { -0.125 };
+            assert_eq!(net.neurons[2].membrane_potential, expected);
+        }
+    }
+
+    #[test]
+    fn inhibition_strength_round_trips_and_legacy_defaults_match() {
+        let mut net = SpikingNetwork::with_dimensions(2, 0, 1);
+        assert_eq!(net.inhibition_strength, 0.05);
+        assert_eq!(SpikingNetwork::default().inhibition_strength, 0.05);
+        net.inhibition_strength = 0.125;
+        let mut json = serde_json::to_value(&net).unwrap();
+        let mut restored: SpikingNetwork = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored.inhibition_strength, 0.125);
+        restored.reset();
+        assert_eq!(restored.inhibition_strength, 0.125);
+
+        json.as_object_mut().unwrap().remove("inhibition_strength");
+        let legacy: SpikingNetwork = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.inhibition_strength, 0.05);
+    }
+
+    #[test]
+    fn invalid_inhibition_strength_saves_and_restores_disabled_behavior() {
+        let mods = NeuroModulators::default();
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.125] {
+            let mut net = SpikingNetwork::with_dimensions(2, 0, 1);
+            net.inhibition_strength = invalid;
+            for (neuron, potential) in net.neurons.iter_mut().zip([0.75, 0.375]) {
+                neuron.pinned = true;
+                neuron.threshold = 0.5;
+                neuron.decay_rate = 0.0;
+                neuron.membrane_potential = potential;
+            }
+
+            let json = serde_json::to_string(&net).unwrap();
+            let mut restored: SpikingNetwork = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.inhibition_strength, 0.0);
+            assert_eq!(
+                net.inhibition_strength.to_bits(),
+                invalid.to_bits(),
+                "serialization must not mutate the live configuration"
+            );
+            let mut rng = StdRng::seed_from_u64(1567);
+            assert_eq!(
+                restored.step_with_rng(&[0.0], &mods, &mut rng).unwrap(),
+                [0]
+            );
+            assert_eq!(restored.neurons[1].membrane_potential, 0.375);
+        }
     }
 
     #[test]

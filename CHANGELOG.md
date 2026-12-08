@@ -67,6 +67,16 @@ All notable changes to this project are documented in this file.
   `..LifNeuron::new()`. Re-encode older positional binary checkpoints
   (bincode/postcard). These changes ship in the 0.8.0 minor release.
 
+- **Configurable lateral inhibition in the LIF bank**
+  ([#206](https://github.com/Limen-Neural/neuromod/issues/206)).
+  Set `SpikingNetwork::inhibition_strength` to zero to bypass
+  inhibition or to a positive finite amount to subtract once from each
+  non-firing neuron's membrane on any LIF spike. Both new networks and old
+  self-describing checkpoints default to the previous `0.05`. Checkpoint
+  writes normalize invalid strengths to zero, preserving their disabled behavior. Exhaustive
+  `SpikingNetwork` literals need the new field or `..SpikingNetwork::default()`;
+  re-encode older positional binary checkpoints (bincode/postcard).
+
 ## [0.7.0] - 2026-09-27
 
 ### Added

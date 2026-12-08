@@ -1338,6 +1338,8 @@ mod tests {
             assert_eq!(a.weights, b.weights);
             assert_eq!(a.last_spike_time, b.last_spike_time);
             assert_eq!(a.eligibility, b.eligibility);
+            assert_eq!(a.refractory_steps, b.refractory_steps);
+            assert_eq!(a.refractory_remaining, b.refractory_remaining);
         }
         assert_eq!(before.iz_neurons.len(), net.iz_neurons.len());
         for (a, b) in before.iz_neurons.iter().zip(&net.iz_neurons) {

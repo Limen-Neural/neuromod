@@ -919,7 +919,6 @@ cargo llvm-cov --all-features --lcov --output-path lcov.info
 - Open `target/llvm-cov/html/index.html` after running the HTML report locally.
 - CI runs the `coverage.yml` workflow on every PR and push to `main`.
 
-
 ## License
 
 This project is licensed under either of
@@ -944,6 +943,6 @@ This repository uses a comprehensive CI setup for speed, quality, security, and 
 
 ## Links
 
-- Crates.io: https://crates.io/crates/neuromod
-- Docs.rs: https://docs.rs/neuromod
-- Repository: https://github.com/Limen-Neural/neuromod
+- [Crates.io package](https://crates.io/crates/neuromod)
+- [API documentation](https://docs.rs/neuromod)
+- [GitHub repository](https://github.com/Limen-Neural/neuromod)

@@ -52,9 +52,11 @@ Tooling: #39 (parallel)
 - No pinned `rev` unless a documented exception with justification and removal plan.
 - Prefer version pins once crates are published to crates.io.
 - Example (good):
+
   ```toml
   neuromod = { git = "https://github.com/Limen-Neural/neuromod", branch = "main" }
   ```
+
 - Current examples of pinned usage (to be cleaned by #42 work) exist in plasticity-lab, etc.
 
 ### Release profile template

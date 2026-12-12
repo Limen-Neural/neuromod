@@ -5,11 +5,13 @@ This directory contains criterion-based benchmarks for the neuromod crate, desig
 ## Running Benchmarks
 
 Run all benchmarks:
+
 ```bash
 cargo bench
 ```
 
 Run a specific benchmark suite:
+
 ```bash
 cargo bench --bench neuron_bench
 cargo bench --bench stdp_bench
@@ -18,11 +20,13 @@ cargo bench --bench modulation_bench
 ```
 
 Generate HTML reports (automatically generated in `target/criterion/`):
+
 ```bash
 cargo bench -- --save-baseline main
 ```
 
 Compare with a previous baseline:
+
 ```bash
 cargo bench -- --baseline main
 ```
@@ -38,9 +42,8 @@ cargo bench -- --baseline main
 
 ### 1. Neuron Benchmarks (`neuron_bench.rs`)
 
-**Answers: "How fast is one neuron step?"**
+These benchmarks measure the cost of a single neuron step:
 
-Benchmarks individual neuron model performance:
 - `lif_integrate` - LIF neuron integration step
 - `lif_check_fire/firing` - LIF neuron spike detection (with firing precondition restored per sample)
 - `lif_full_step` - Complete LIF neuron step (integrate + check)
@@ -55,9 +58,8 @@ Benchmarks individual neuron model performance:
 
 ### 2. STDP Benchmarks (`stdp_bench.rs`)
 
-**Answers: "How fast is STDP update?"**
+These benchmarks measure the cost of synaptic plasticity updates:
 
-Benchmarks synaptic plasticity operations:
 - `classical_stdp_ltp` - Classical STDP with pre-before-post timing (LTP)
 - `classical_stdp_ltd` - Classical STDP with post-before-pre timing (LTD)
 - `eligibility_trace_decay` - Eligibility trace decay operation
@@ -76,9 +78,8 @@ Benchmarks synaptic plasticity operations:
 
 ### 3. Memory Benchmarks (`memory_bench.rs`)
 
-**Answers: "What's the memory overhead?"**
+These benchmarks measure type sizes and the cost of allocations:
 
-Benchmarks memory usage and allocation:
 - `*_neuron_size`, `spiking_network_size`, `neuromodulators_size` - time a construct-then-`size_of_val` call; at this scale the reported nanoseconds/picoseconds reflect construction and call overhead, not the struct's byte size. See [Measured Baseline](#measured-baseline) below for the actual `size_of::<T>()` byte counts, taken separately.
 - `network_allocation` - Network initialization time
 - `neuron_vector_allocation` - Vector allocation scaling (10, 50, 100, 500, 1000 neurons)
@@ -86,9 +87,8 @@ Benchmarks memory usage and allocation:
 
 ### 4. Modulation Benchmarks (`modulation_bench.rs`)
 
-**Answers: "How does reward modulation affect performance?"**
+These benchmarks measure how reward modulation affects network performance:
 
-Benchmarks neuromodulator impact on network performance:
 - `network_step_baseline` - Network step without modulators
 - `network_step_with_dopamine` - Network step with high dopamine (reward)
 - `network_step_with_norepinephrine` - Network step with high norepinephrine (stress/arousal)
@@ -433,6 +433,7 @@ than an initially empty vector. STDP math and eligibility decay are unchanged.
 ## Continuous Benchmarking
 
 To track performance over time on your own machine:
+
 ```bash
 # Save baseline
 cargo bench -- --save-baseline main

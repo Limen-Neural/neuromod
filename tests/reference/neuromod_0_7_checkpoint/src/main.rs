@@ -1,8 +1,10 @@
 use neuromod::{NeuroModulators, SeedableRng, SpikingNetwork, StdRng};
 use std::fs;
 
-const STARTING_CHECKPOINT: &str = "../neuromod_0_7_checkpoint.json";
-const REPLAY_ORACLE: &str = "../neuromod_0_7_replay_oracle.json";
+const STARTING_CHECKPOINT: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../neuromod_0_7_checkpoint.json");
+const REPLAY_ORACLE: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../neuromod_0_7_replay_oracle.json");
 
 fn write_network(network: &SpikingNetwork, output: &str) {
     let json = serde_json::to_string_pretty(network).expect("serialize fixture") + "\n";

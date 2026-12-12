@@ -1,5 +1,5 @@
 use neuromod::{NeuroModulators, SeedableRng, SpikingNetwork, StdRng, StepError, StimulusMode};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 const FIXTURE: &str = include_str!("reference/neuromod_0_7_checkpoint.json");
@@ -50,21 +50,26 @@ fn canonical_json(network: &SpikingNetwork) -> Value {
 fn flatten_json(value: &Value, path: String, flattened: &mut BTreeMap<String, Value>) {
     match value {
         Value::Object(object) => {
+            flattened.insert(
+                path.clone(),
+                Value::from(format!("object:{}", object.len())),
+            );
             for (key, child) in object {
                 flatten_json(child, format!("{path}.{key}"), flattened);
             }
         }
         Value::Array(items) => {
+            flattened.insert(path.clone(), Value::from(format!("array:{}", items.len())));
             for (index, child) in items.iter().enumerate() {
                 flatten_json(child, format!("{path}[{index}]"), flattened);
             }
         }
         Value::Number(number) if number.is_i64() || number.is_u64() => {
-            flattened.insert(path, value.clone());
+            flattened.insert(path, Value::from(format!("int:{number}")));
         }
         Value::Number(number) => {
             let bits = (number.as_f64().expect("JSON number converts to f64") as f32).to_bits();
-            flattened.insert(path, Value::from(bits));
+            flattened.insert(path, Value::from(format!("f32bits:{bits:#010x}")));
         }
         _ => {
             flattened.insert(path, value.clone());
@@ -145,6 +150,22 @@ fn published_0_7_checkpoint_replay_matches_the_published_0_7_oracle() {
     if let Some(diff) = first_difference(&oracle, &first) {
         panic!("first 0.7.0-to-0.8.0 replay divergence at {diff}");
     }
+}
+
+#[test]
+fn oracle_comparison_detects_container_shape_and_numeric_type_mismatches() {
+    let oracle = json!({"bank": [{"weight": 0.5}]});
+    let extra_empty_neuron = json!({"bank": [{"weight": 0.5}, {}]});
+    let integer_weight = json!({"bank": [{"weight": 1056964608}]});
+
+    assert_eq!(
+        first_difference(&oracle, &extra_empty_neuron).as_deref(),
+        Some("$.bank: expected \"array:1\", actual \"array:2\"")
+    );
+    assert_eq!(
+        first_difference(&oracle, &integer_weight).as_deref(),
+        Some("$.bank[0].weight: expected \"f32bits:0x3f000000\", actual \"int:1056964608\"")
+    );
 }
 
 #[test]

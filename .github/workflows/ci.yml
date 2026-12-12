@@ -8,6 +8,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     name: Build & Test (${{ matrix.os }})
@@ -284,6 +287,8 @@ jobs:
       # `--all-targets` covers host targets; the browser-WASM check stays on
       # the dev pin (wasm builds are outside the MSRV claim).
       - name: Check and test on MSRV
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
         run: |
-          cargo +${{ steps.msrv.outputs.version }} check --locked --all-targets --all-features
-          cargo +${{ steps.msrv.outputs.version }} test --locked --all-features
+          cargo "+$MSRV" check --locked --all-targets --all-features
+          cargo "+$MSRV" test --locked --all-features

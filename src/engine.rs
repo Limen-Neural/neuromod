@@ -269,6 +269,10 @@ fn validate_step_inputs(
         }
     }
 
+    validate_modulators(modulators)
+}
+
+fn validate_modulators(modulators: &NeuroModulators) -> Result<(), StepError> {
     for (field, value) in [
         (ModulatorField::Dopamine, modulators.dopamine),
         (ModulatorField::Serotonin, modulators.serotonin),
@@ -414,6 +418,11 @@ pub struct SpikingNetwork {
 enum StepMode {
     Normal,
     Frozen,
+}
+
+struct StepContext<'a> {
+    modulators: &'a NeuroModulators,
+    mode: StepMode,
 }
 
 struct FrozenSnapshot {
@@ -761,7 +770,11 @@ impl SpikingNetwork {
         modulators: &NeuroModulators,
         rng: &mut R,
     ) -> Result<Vec<usize>, StepError> {
-        self.step_with_rng_mode(stimuli, modulators, rng, StepMode::Normal)
+        let step = StepContext {
+            modulators,
+            mode: StepMode::Normal,
+        };
+        self.step_channels(stimuli, rng, step)
     }
 
     /// Advance one held-out evaluation step using a caller-owned RNG.
@@ -782,7 +795,11 @@ impl SpikingNetwork {
         modulators: &NeuroModulators,
         rng: &mut R,
     ) -> Result<Vec<usize>, StepError> {
-        self.step_with_rng_mode(stimuli, modulators, rng, StepMode::Frozen)
+        let step = StepContext {
+            modulators,
+            mode: StepMode::Frozen,
+        };
+        self.step_channels(stimuli, rng, step)
     }
 
     /// Drive each LIF neuron with its own finite signed current for one normal step.
@@ -801,7 +818,11 @@ impl SpikingNetwork {
         modulators: &NeuroModulators,
     ) -> Result<Vec<usize>, StepError> {
         validate_step_inputs(currents, self.neurons.len(), modulators)?;
-        self.step_with_lif_drive(modulators, StepMode::Normal, StimulusMode::Signed, |net| {
+        let step = StepContext {
+            modulators,
+            mode: StepMode::Normal,
+        };
+        self.step_with_lif_drive(step, StimulusMode::Signed, |net| {
             for prediction in &mut net.predictive_state {
                 *prediction *= 1.0 - PRED_ALPHA;
             }
@@ -811,16 +832,15 @@ impl SpikingNetwork {
         })
     }
 
-    fn step_with_rng_mode<R: Rng + ?Sized>(
+    fn step_channels<R: Rng + ?Sized>(
         &mut self,
         stimuli: &[f32],
-        modulators: &NeuroModulators,
         rng: &mut R,
-        mode: StepMode,
+        step: StepContext<'_>,
     ) -> Result<Vec<usize>, StepError> {
-        validate_step_inputs(stimuli, self.num_channels, modulators)?;
-        self.step_with_lif_drive(modulators, mode, self.stimulus_mode, |net| {
-            let stress_multiplier = (1.0 - modulators.norepinephrine).max(0.1);
+        validate_step_inputs(stimuli, self.num_channels, step.modulators)?;
+        self.step_with_lif_drive(step, self.stimulus_mode, |net| {
+            let stress_multiplier = (1.0 - net.modulators.norepinephrine).max(0.1);
             let drive = net.update_predictive_drive(stimuli);
             net.encode_input_spikes(stimuli, rng);
             net.integrate_lif_bank(&drive, stress_multiplier);
@@ -865,12 +885,12 @@ impl SpikingNetwork {
 
     fn step_with_lif_drive(
         &mut self,
-        modulators: &NeuroModulators,
-        mode: StepMode,
+        step: StepContext<'_>,
         firing_mode: StimulusMode,
         drive_lif: impl FnOnce(&mut Self),
     ) -> Result<Vec<usize>, StepError> {
         let next_step = self.checked_next_step()?;
+        let StepContext { modulators, mode } = step;
         let frozen = match mode {
             StepMode::Normal => None,
             StepMode::Frozen => Some(FrozenSnapshot::capture(self)),
@@ -982,15 +1002,20 @@ impl SpikingNetwork {
             }
         }
 
-        let strength = effective_inhibition_strength(self.inhibition_strength);
-        if !spike_ids.is_empty() && strength > 0.0 {
-            for neuron in &mut self.neurons {
-                if !neuron.last_spike {
-                    neuron.membrane_potential = (neuron.membrane_potential - strength).max(0.0);
-                }
-            }
+        if !spike_ids.is_empty() {
+            self.inhibit_non_firing_neurons();
         }
         spike_ids
+    }
+
+    fn inhibit_non_firing_neurons(&mut self) {
+        let strength = effective_inhibition_strength(self.inhibition_strength);
+        if strength == 0.0 {
+            return;
+        }
+        for neuron in self.neurons.iter_mut().filter(|n| !n.last_spike) {
+            neuron.membrane_potential = (neuron.membrane_potential - strength).max(0.0);
+        }
     }
 
     #[inline]
@@ -1058,10 +1083,7 @@ impl SpikingNetwork {
                 .sum();
             if total > 1e-6 {
                 let scale = WEIGHT_BUDGET / total;
-                for w in &mut neuron.weights {
-                    if *w == 0.0 {
-                        continue;
-                    }
+                for w in neuron.weights.iter_mut().filter(|w| **w != 0.0) {
                     *w = (mode.effective_weight(*w) * scale).clamp(w_min, w_max);
                 }
             }
@@ -1095,91 +1117,30 @@ impl SpikingNetwork {
     /// Re-applying the kernel every step from stale `last_spike_time` values
     /// would inflate one spike pair into sustained learning.
     fn apply_stdp(&mut self, dopamine_lr: f32) {
-        let now = self.global_step;
-        let config = self.stdp_config;
-        let mode = self.stimulus_mode;
-        let (w_min, w_max) = config.weight_bounds();
-        let reward_lr = config.effective_reward_lr();
-        let decay_tau = config.effective_tau_eligibility();
-        // Filled on the first nonzero trace that shares `decay_tau`. A blank
-        // or quiet step used to skip `exp` entirely; computing it up front
-        // would put that cost back on every step.
-        let mut decay_factor = None;
+        let bounds = self.stdp_config.weight_bounds();
+        let reward_lr = self.stdp_config.effective_reward_lr();
         let rewarding = dopamine_lr >= 1e-6;
-        let input_times = &self.input_spike_times;
+        let decay_tau = self.stdp_config.effective_tau_eligibility();
+        // Share one lazy exponential across matching traces for the whole step.
+        let mut decay_factor = None;
 
         for neuron in &mut self.neurons {
-            // Pre-0.6 deserialized state carries no traces, and a caller may have
-            // resized `weights` by hand; keep the two vectors index-compatible.
-            if neuron.eligibility.len() != neuron.weights.len() {
-                neuron
-                    .eligibility
-                    .resize(neuron.weights.len(), EligibilityTrace::new(decay_tau));
-            }
+            // Older checkpoints lack traces and callers can resize weights by hand.
+            neuron
+                .eligibility
+                .resize(neuron.weights.len(), EligibilityTrace::new(decay_tau));
 
-            let post_time = neuron.last_spike_time;
-
-            for (ch, &pre_time) in input_times.iter().enumerate().take(neuron.weights.len()) {
-                let trace = &mut neuron.eligibility[ch];
-
-                // A non-finite trace carries no credit, and paying it out would
-                // poison the weight — `clamp` preserves NaN, and the L1 pass then
-                // skips this neuron forever because a NaN total is never
-                // `> 1e-6`. Clear it so the synapse can learn again. `value` is
-                // public and deserializable, so this is reachable without ever
-                // going through `accumulate`.
-                if !trace.value.is_finite() {
-                    trace.reset();
-                } else if trace.value != 0.0 {
-                    // Uniform traces share one exp per step. Leave untouched
-                    // traces alone and retain per-trace tau overrides.
-                    trace.decay_with_cached_factor(decay_tau, &mut decay_factor);
-                }
-
-                if pre_time >= 0
-                    && post_time >= 0
-                    && (post_time == now || (pre_time == now && post_time < pre_time))
-                {
-                    // Engine-stamped times are `1..=i64::MAX` (or a planted
-                    // non-negative value). Widen to `i128` so a deserialized
-                    // pair at the i64 extremes cannot overflow independently
-                    // of the counter increment.
-                    trace.accumulate((i128::from(post_time) - i128::from(pre_time)) as f32);
-                }
-
+            let synapses = neuron.weights.iter_mut().zip(&mut neuron.eligibility);
+            for (ch, (weight, trace)) in synapses.enumerate() {
+                decay_trace(trace, decay_tau, &mut decay_factor);
+                // Synapses beyond the input bank only decay, even under reward.
+                let Some(&pre_time) = self.input_spike_times.get(ch) else {
+                    continue;
+                };
+                accumulate_spike_pair(trace, pre_time, neuron.last_spike_time, self.global_step);
                 if rewarding && trace.value != 0.0 {
                     let dw = reward_lr * dopamine_lr * trace.value;
-                    let w = mode.effective_weight(neuron.weights[ch]);
-                    // The bounds must never move a weight on their own. Writing
-                    // unconditionally lets them do exactly that on a synapse
-                    // left at exactly zero -- unconnected, the state the L1 pass
-                    // below is careful to preserve -- in two ways:
-                    //
-                    // - `reward_lr = 0.0` disables conversion, yet a `dw` of
-                    //   zero still clamps the synapse up to a positive `w_min`.
-                    // - Depression (`dw < 0`) has nothing to take away, and its
-                    //   negative result clamps up to `w_min` too, connecting a
-                    //   synapse by weakening it.
-                    //
-                    // Potentiation is the one update that may bring a synapse
-                    // online, and it still lands on the floor where `w_min`
-                    // binds. Everywhere else the L1 pass re-clamps each step.
-                    if dw > 0.0 || (dw < 0.0 && w != 0.0) {
-                        neuron.weights[ch] = (w + dw).clamp(w_min, w_max);
-                    }
-                }
-            }
-
-            // A caller can hand a neuron more weights than the network has
-            // channels. Those synapses have no input that could spike, so they
-            // only ever decay — but the loop above stops at the last channel,
-            // which would leave a planted or deserialized trace frozen there
-            // forever. Empty in the usual case, where the two lengths agree.
-            for trace in neuron.eligibility.iter_mut().skip(input_times.len()) {
-                if !trace.value.is_finite() {
-                    trace.reset();
-                } else if trace.value != 0.0 {
-                    trace.decay_with_cached_factor(decay_tau, &mut decay_factor);
+                    apply_weight_delta(weight, dw, self.stimulus_mode, bounds);
                 }
             }
         }
@@ -1230,6 +1191,35 @@ impl SpikingNetwork {
     }
 }
 
+fn decay_trace(trace: &mut EligibilityTrace, tau: f32, factor: &mut Option<f32>) {
+    // A non-finite checkpoint value would poison the weight and its L1 total.
+    if !trace.value.is_finite() {
+        trace.reset();
+    } else if trace.value != 0.0 {
+        trace.decay_with_cached_factor(tau, factor);
+    }
+}
+
+fn accumulate_spike_pair(trace: &mut EligibilityTrace, pre: i64, post: i64, now: i64) {
+    if pre < 0 || post < 0 {
+        return;
+    }
+    let pre_after_post = pre == now && post < pre;
+    if post == now || pre_after_post {
+        // Subtract as integers before rounding so adjacent ticks near i64::MAX stay distinct.
+        trace.accumulate((i128::from(post) - i128::from(pre)) as f32);
+    }
+}
+
+fn apply_weight_delta(weight: &mut f32, dw: f32, mode: StimulusMode, (min, max): (f32, f32)) {
+    let w = mode.effective_weight(*weight);
+    // Only potentiation may connect a zero weight, even with a positive floor.
+    let depress_connected = dw < 0.0 && w != 0.0;
+    if dw > 0.0 || depress_connected {
+        *weight = (w + dw).clamp(min, max);
+    }
+}
+
 impl Default for SpikingNetwork {
     fn default() -> Self {
         // Inlined: a call that returns `Self` here is RS-A1008, including
@@ -1273,31 +1263,35 @@ mod tests {
     use rand::rngs::StdRng;
     use std::collections::BTreeSet;
 
+    #[track_caller]
+    fn assert_new_network(net: &SpikingNetwork, lif: usize, iz: usize, channels: usize) {
+        let dimensions = (net.neurons.len(), net.iz_neurons.len(), net.num_channels);
+        assert_eq!(dimensions, (lif, iz, channels));
+        assert_eq!(net.global_step, 0);
+
+        for width in [net.input_spike_times.len(), net.predictive_state.len()] {
+            assert_eq!(width, channels);
+        }
+        let config = RmStdpConfig::default();
+        assert_eq!(net.stdp_config, config);
+        let blank = vec![EligibilityTrace::new(config.tau_eligibility); channels];
+        for neuron in &net.neurons {
+            assert_eq!(neuron.weights.len(), channels);
+            assert_eq!(neuron.eligibility, blank);
+        }
+    }
+
     #[test]
     fn test_network_creation_defaults() {
         // This test locks the zero-arg constructor, not only `Default`.
         let network = SpikingNetwork::new(); // skipcq: RS-W1079
-        assert_eq!(network.neurons.len(), 16);
-        assert_eq!(network.iz_neurons.len(), 5);
-        assert_eq!(network.num_channels, 16);
-        assert_eq!(network.global_step, 0);
+        assert_new_network(&network, 16, 5, 16);
     }
 
     #[test]
     fn test_network_creation_dynamic() {
         let network = SpikingNetwork::with_dimensions(518, 5, 518);
-        assert_eq!(network.neurons.len(), 518);
-        assert_eq!(network.iz_neurons.len(), 5);
-        assert_eq!(network.num_channels, 518);
-        assert_eq!(network.input_spike_times.len(), 518);
-        assert_eq!(network.predictive_state.len(), 518);
-        assert_eq!(network.neurons[0].weights.len(), 518);
-        assert_eq!(network.neurons[0].eligibility.len(), 518);
-        assert_eq!(network.stdp_config, RmStdpConfig::default());
-        assert_eq!(
-            network.neurons[0].eligibility[0].tau,
-            RmStdpConfig::default().tau_eligibility
-        );
+        assert_new_network(&network, 518, 5, 518);
     }
 
     #[test]
@@ -1322,6 +1316,22 @@ mod tests {
         assert!(spikes.len() <= network.neurons.len());
     }
 
+    #[track_caller]
+    fn assert_refractory_state(neuron: &LifNeuron, period: u32, remaining: u32) {
+        assert_eq!(neuron.refractory_steps, period);
+        assert_eq!(neuron.refractory_remaining, remaining);
+    }
+
+    #[track_caller]
+    fn assert_held(neuron: &LifNeuron, remaining: u32, last_spike: i64) {
+        assert_eq!(neuron.membrane_potential.to_bits(), 0.0_f32.to_bits());
+        assert_eq!(neuron.refractory_remaining, remaining);
+        assert_eq!(
+            (neuron.last_spike, neuron.last_spike_time),
+            (false, last_spike)
+        );
+    }
+
     #[test]
     fn refractory_hold_survives_checkpoint_and_frozen_steps() {
         let mut net = SpikingNetwork::with_dimensions(1, 0, 1);
@@ -1332,8 +1342,7 @@ mod tests {
         cell.remove("refractory_steps");
         cell.remove("refractory_remaining");
         net = serde_json::from_value(legacy).unwrap();
-        assert_eq!(net.neurons[0].refractory_steps, 0);
-        assert_eq!(net.neurons[0].refractory_remaining, 0);
+        assert_refractory_state(&net.neurons[0], 0, 0);
         net.neurons[0].refractory_steps = 2;
         assert_eq!(net.step_frozen(&[1.0], &mods).unwrap(), [0]);
         assert_eq!(net.neurons[0].refractory_remaining, 0);
@@ -1344,15 +1353,11 @@ mod tests {
         assert_eq!(net.neurons[0].refractory_remaining, 2);
         for remaining in [1, 0] {
             assert!(net.step(&[1.0], &mods).unwrap().is_empty());
-            assert_eq!(net.neurons[0].membrane_potential, 0.0);
-            assert_eq!(net.neurons[0].refractory_remaining, remaining);
-            assert!(!net.neurons[0].last_spike);
-            assert_eq!(net.neurons[0].last_spike_time, 2);
+            assert_held(&net.neurons[0], remaining, 2);
         }
         assert_eq!(net.step(&[1.0], &mods).unwrap(), [0]);
         net.reset();
-        assert_eq!(net.neurons[0].refractory_remaining, 0);
-        assert_eq!(net.neurons[0].refractory_steps, 2);
+        assert_refractory_state(&net.neurons[0], 2, 0);
     }
 
     #[test]
@@ -1424,18 +1429,19 @@ mod tests {
             assert!(net.step_with_neuron_currents(bad, &mods).is_err());
             assert_eq!(serde_json::to_value(&net).unwrap(), before);
         }
-        assert_eq!(
-            net.step_with_neuron_currents(&[1.0, 0.25], &mods).unwrap(),
-            [0]
-        );
-        assert_eq!(net.neurons[1].membrane_potential, 0.25);
-        assert_ne!(net.neurons[1].weights[0], 0.5);
+        let spikes = net.step_with_neuron_currents(&[1.0, 0.25], &mods).unwrap();
+        assert_eq!(spikes, [0]);
         assert_eq!(net.predictive_state, [1.0 - PRED_ALPHA]);
         assert_eq!(net.input_spike_times, [-1]);
-        net.step_with_neuron_currents(&[0.0, 0.25], &mods).unwrap();
-        assert_eq!(net.neurons[1].membrane_potential, 0.5);
-        net.step_with_neuron_currents(&[0.0, -1.0], &mods).unwrap();
-        assert_eq!(net.neurons[1].membrane_potential, 0.0);
+
+        let driven = &net.neurons[1];
+        assert_eq!(driven.membrane_potential, 0.25);
+        assert_ne!(driven.weights[0], 0.5);
+        for (current, expected) in [(0.25, 0.5), (-1.0, 0.0)] {
+            net.step_with_neuron_currents(&[0.0, current], &mods)
+                .unwrap();
+            assert_eq!(net.neurons[1].membrane_potential, expected);
+        }
     }
 
     #[test]
@@ -1497,12 +1503,15 @@ mod tests {
         let spikes = network.fire_and_inhibit();
 
         assert_eq!(spikes, vec![0, 1]);
-        assert!(network.neurons[0].last_spike && network.neurons[1].last_spike);
-        assert!(!network.neurons[2].last_spike && !network.neurons[3].last_spike);
-        assert_eq!(network.neurons[0].last_spike_time, 7);
-        assert_eq!(network.neurons[0].membrane_potential, 0.0);
-        assert!((network.neurons[2].membrane_potential - 0.15).abs() < 1e-6);
-        assert!((network.neurons[3].membrane_potential - 0.15).abs() < 1e-6);
+        for neuron in &network.neurons[..2] {
+            assert!(neuron.last_spike);
+            assert_eq!(neuron.last_spike_time, 7);
+            assert_eq!(neuron.membrane_potential, 0.0);
+        }
+        for neuron in &network.neurons[2..] {
+            assert!(!neuron.last_spike);
+            assert!((neuron.membrane_potential - 0.15).abs() < 1e-6);
+        }
     }
 
     #[test]
@@ -1589,57 +1598,28 @@ mod tests {
         ]
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct EngineSnapshot {
+        runtime: RuntimeStateBits,
+        plasticity: FrozenStateBits,
+        refractory: Vec<(u32, u32)>,
+    }
+
     fn capture_engine(net: &SpikingNetwork) -> EngineSnapshot {
         EngineSnapshot {
-            global_step: net.global_step,
-            modulators: net.modulators,
-            input_spike_times: net.input_spike_times.clone(),
-            predictive_state: net.predictive_state.clone(),
-            stdp_config: net.stdp_config,
-            neurons: net.neurons.clone(),
-            iz_neurons: net.iz_neurons.clone(),
+            runtime: RuntimeStateBits::capture(net),
+            plasticity: FrozenStateBits::capture(net),
+            refractory: net
+                .neurons
+                .iter()
+                .map(|n| (n.refractory_steps, n.refractory_remaining))
+                .collect(),
         }
     }
 
-    struct EngineSnapshot {
-        global_step: i64,
-        modulators: NeuroModulators,
-        input_spike_times: Vec<i64>,
-        predictive_state: Vec<f32>,
-        stdp_config: RmStdpConfig,
-        neurons: Vec<LifNeuron>,
-        iz_neurons: Vec<IzhikevichNeuron>,
-    }
-
+    #[track_caller]
     fn assert_engine_unchanged(before: &EngineSnapshot, net: &SpikingNetwork) {
-        assert_eq!(before.global_step, net.global_step);
-        assert_eq!(before.modulators, net.modulators);
-        assert_eq!(before.input_spike_times, net.input_spike_times);
-        assert_eq!(before.predictive_state, net.predictive_state);
-        assert_eq!(before.stdp_config, net.stdp_config);
-        assert_eq!(before.neurons.len(), net.neurons.len());
-        for (a, b) in before.neurons.iter().zip(&net.neurons) {
-            assert_eq!(a.membrane_potential, b.membrane_potential);
-            assert_eq!(a.decay_rate, b.decay_rate);
-            assert_eq!(a.threshold, b.threshold);
-            assert_eq!(a.base_threshold, b.base_threshold);
-            assert_eq!(a.last_spike, b.last_spike);
-            assert_eq!(a.weights, b.weights);
-            assert_eq!(a.last_spike_time, b.last_spike_time);
-            assert_eq!(a.eligibility, b.eligibility);
-            assert_eq!(a.refractory_steps, b.refractory_steps);
-            assert_eq!(a.refractory_remaining, b.refractory_remaining);
-        }
-        assert_eq!(before.iz_neurons.len(), net.iz_neurons.len());
-        for (a, b) in before.iz_neurons.iter().zip(&net.iz_neurons) {
-            assert_eq!(a.v, b.v);
-            assert_eq!(a.u, b.u);
-            assert_eq!(a.last_spike_time, b.last_spike_time);
-            assert_eq!(a.a, b.a);
-            assert_eq!(a.b, b.b);
-            assert_eq!(a.c, b.c);
-            assert_eq!(a.d, b.d);
-        }
+        assert_eq!(before, &capture_engine(net));
     }
 
     #[test]
@@ -1658,6 +1638,13 @@ mod tests {
         );
     }
 
+    #[track_caller]
+    fn assert_last_tick(network: &SpikingNetwork, pre: i64, post: i64) {
+        assert_eq!(network.global_step, i64::MAX);
+        assert_eq!(network.input_spike_times[0], pre);
+        assert_eq!(network.neurons[0].last_spike_time, post);
+    }
+
     #[test]
     fn step_counter_at_i64_max_minus_one_completes_and_stamps_max() {
         // The last legal tick: incrementing MAX-1 is defined in both debug
@@ -1673,14 +1660,8 @@ mod tests {
             .step(&[0.0], &modulators)
             .expect("MAX-1 must still tick");
 
-        assert_eq!(network.global_step, i64::MAX);
         assert_eq!(spikes, vec![0]);
-        assert_eq!(network.neurons[0].last_spike_time, i64::MAX);
-        assert_ne!(network.neurons[0].last_spike_time, -1);
-        assert_eq!(
-            network.input_spike_times[0], -1,
-            "zero stimulus must leave the never-spiked sentinel in place"
-        );
+        assert_last_tick(&network, -1, i64::MAX);
     }
 
     #[test]
@@ -1777,13 +1758,7 @@ mod tests {
             .step(&[1.0], &no_reward)
             .expect("MAX-1 must still tick");
 
-        assert_eq!(network.global_step, i64::MAX);
-        assert_eq!(network.input_spike_times[0], i64::MAX);
-        assert_eq!(
-            network.neurons[0].last_spike_time,
-            i64::MAX - 20,
-            "must not have fired"
-        );
+        assert_last_tick(&network, i64::MAX, i64::MAX - 20);
         assert!(
             network.neurons[0].eligibility[0].value < 0.0,
             "post-before-pre at the i64::MAX boundary is depression, got {}",
@@ -1804,9 +1779,7 @@ mod tests {
             .step(&[1.0], &NeuroModulators::default())
             .expect("MAX-1 must still tick");
 
-        assert_eq!(network.global_step, i64::MAX);
-        assert_eq!(network.input_spike_times[0], i64::MAX);
-        assert_eq!(network.neurons[0].last_spike_time, i64::MAX);
+        assert_last_tick(&network, i64::MAX, i64::MAX);
         assert!(
             network.neurons[0].eligibility[0].value > 0.0,
             "pre and post both at i64::MAX is Δt = 0 potentiation, got {}",
@@ -1887,12 +1860,13 @@ mod tests {
     fn step_counter_checked_add_at_i64_max() {
         // The operation `step` uses. Identical with overflow checks on or off:
         // wrapping_add would yield i64::MIN, which is a negative timestamp.
-        assert_eq!(i64::MAX.checked_add(1), None);
-        assert_eq!((i64::MAX - 1).checked_add(1), Some(i64::MAX));
-        assert_eq!(i64::MAX.wrapping_add(1), i64::MIN);
+        for (step, expected) in [(i64::MAX - 1, Some(i64::MAX)), (i64::MAX, None)] {
+            assert_eq!(step.checked_add(1), expected);
+        }
+        let wrapped = i64::MAX.wrapping_add(1);
+        assert_eq!(wrapped, i64::MIN);
         assert_ne!(
-            i64::MIN,
-            -1,
+            wrapped, -1,
             "wrap is not the never-spiked sentinel, but both are negative"
         );
     }
@@ -1905,6 +1879,16 @@ mod tests {
         for &p in &potentials {
             assert_eq!(p, 0.0);
         }
+    }
+
+    #[test]
+    fn thresholds_follow_lif_bank_order() {
+        let mut network = SpikingNetwork::with_dimensions(3, 1, 2);
+        let thresholds = [0.75, 0.25, 0.5];
+        for (neuron, threshold) in network.neurons.iter_mut().zip(thresholds) {
+            neuron.threshold = threshold;
+        }
+        assert_eq!(network.get_thresholds(), thresholds);
     }
 
     // --- Reward-gated STDP over eligibility traces (GH#72 / GH#73 / GH#74) ---
@@ -2062,17 +2046,16 @@ mod tests {
         };
         network.step(&[0.0, 0.0], &reward).expect("length matches");
 
-        assert_eq!(network.input_spike_times[0], -1, "no pre spike");
-        assert_eq!(network.neurons[0].last_spike_time, -1, "no post spike");
-        assert!(
-            network.neurons[0].eligibility[0].value < 0.5,
-            "the trace should have decayed, not grown"
+        let neuron = &network.neurons[0];
+        assert_eq!(
+            (network.input_spike_times[0], neuron.last_spike_time),
+            (-1, -1)
         );
-        assert!(
-            network.neurons[0].weights[0] > seed,
-            "deferred credit: reward converts the banked trace with no new spikes"
-        );
-        assert!(network.neurons[0].weights[0] > network.neurons[0].weights[1]);
+        assert!(neuron.eligibility[0].value < 0.5, "the trace should decay");
+
+        let credited = neuron.weights[0];
+        assert!(credited > seed, "reward must convert the banked trace");
+        assert!(credited > neuron.weights[1]);
     }
     #[test]
     fn test_zero_reward_rate_leaves_an_unconnected_synapse_at_zero() {
@@ -2221,6 +2204,31 @@ mod tests {
     }
 
     #[test]
+    fn reward_only_converts_traces_with_an_input_channel() {
+        let mut network = SpikingNetwork::with_dimensions(1, 0, 1);
+        network.stdp_config.renormalize_weights = false;
+        // Cancel the 0.5 dopamine multiplier so the update equals the decayed trace.
+        network.stdp_config.reward_lr = 2.0;
+        network.neurons[0].weights = vec![0.5, 0.5];
+        let mut trace = EligibilityTrace {
+            value: 0.5,
+            ..Default::default()
+        };
+        network.neurons[0].eligibility = vec![trace; 2];
+        let reward = NeuroModulators {
+            dopamine: 1.0,
+            ..Default::default()
+        };
+
+        network.step(&[0.0], &reward).unwrap();
+
+        let neuron = &network.neurons[0];
+        trace.decay();
+        assert_eq!(neuron.eligibility, [trace; 2]);
+        assert_eq!(neuron.weights, [0.5 + trace.value, 0.5]);
+    }
+
+    #[test]
     fn test_trace_decay_preserves_individual_taus_across_config_changes() {
         let mut network = SpikingNetwork::with_dimensions(1, 0, 3);
         network.neurons[0].weights = vec![0.0; 6];
@@ -2362,25 +2370,24 @@ mod tests {
         let mut magnitude_rng = StdRng::seed_from_u64(1566);
         let mods = NeuroModulators::default();
         for current in [-0.5, f32::MIN] {
-            assert!(
-                signed
-                    .step_with_rng(&[current], &mods, &mut signed_rng)
-                    .unwrap()
-                    .is_empty()
-            );
-            assert!(
-                magnitude
-                    .step_with_rng(&[current], &mods, &mut magnitude_rng)
-                    .unwrap()
-                    .is_empty()
-            );
+            for (net, rng) in [
+                (&mut signed, &mut signed_rng),
+                (&mut magnitude, &mut magnitude_rng),
+            ] {
+                assert!(
+                    net.step_with_rng(&[current], &mods, rng)
+                        .unwrap()
+                        .is_empty()
+                );
+            }
             assert_eq!(signed.predictive_state, magnitude.predictive_state);
             assert_eq!(signed.input_spike_times, magnitude.input_spike_times);
-            assert!(signed.neurons[0].membrane_potential < 0.75);
-            assert_eq!(signed.neurons[1].membrane_potential, 0.75);
+
+            let inhibited = signed.neurons[0].membrane_potential;
+            assert!(inhibited < 0.75);
             assert_eq!(
-                signed.neurons[2].membrane_potential,
-                signed.neurons[0].membrane_potential
+                signed.get_membrane_potentials(),
+                [inhibited, 0.75, inhibited]
             );
             assert!(magnitude.neurons[0].membrane_potential > 0.75);
         }
@@ -2460,7 +2467,8 @@ mod tests {
             0.0_f32.to_bits()
         );
         assert_eq!(net.neurons[0].last_spike_time, -1);
-        assert_eq!(net.step_with_rng(&[1.0], &mods, &mut rng).unwrap(), [0]);
+        let excitatory_spikes = net.step_with_rng(&[1.0], &mods, &mut rng).unwrap();
+        assert_eq!(excitatory_spikes, [0]);
     }
 
     #[test]
@@ -2621,12 +2629,7 @@ mod tests {
         network.neurons[0].membrane_potential = 1.0;
 
         assert!(network.step(&[1.0], &mods).unwrap().is_empty());
-        assert_eq!(
-            network.neurons[0].membrane_potential.to_bits(),
-            0.0_f32.to_bits()
-        );
-        assert_eq!(network.neurons[0].refractory_remaining, 1);
-        assert_eq!(network.neurons[0].last_spike_time, 1);
+        assert_held(&network.neurons[0], 1, 1);
     }
 
     #[test]
@@ -2644,13 +2647,15 @@ mod tests {
                 .unwrap()
             };
 
-            assert_eq!(frozen_step(&mut network), [0]);
-            assert_eq!(network.neurons[0].refractory_remaining, 0);
+            let first = frozen_step(&mut network);
+            assert_eq!(first, [0]);
+            assert_refractory_state(&network.neurons[0], 2, 0);
             assert_eq!(network.neurons[0].last_spike_time, 1);
-            assert_eq!(network.step(&[1.0], &mods).unwrap(), [0]);
+
+            let live = network.step(&[1.0], &mods).unwrap();
+            assert_eq!(live, [0]);
             assert!(frozen_step(&mut network).is_empty());
-            assert_eq!(network.neurons[0].refractory_remaining, 2);
-            assert_eq!(network.neurons[0].last_spike_time, 2);
+            assert_held(&network.neurons[0], 2, 2);
         }
     }
 
@@ -2662,21 +2667,18 @@ mod tests {
         let mut json = serde_json::to_value(&network).unwrap();
         let mut restored: SpikingNetwork = serde_json::from_value(json.clone()).unwrap();
 
-        assert_eq!(restored.neurons[0].refractory_steps, 3);
-        assert_eq!(restored.neurons[0].refractory_remaining, 3);
+        assert_refractory_state(&restored.neurons[0], 3, 3);
         assert!(restored.step(&[1.0], &mods).unwrap().is_empty());
-        assert_eq!(restored.neurons[0].refractory_remaining, 2);
+        assert_refractory_state(&restored.neurons[0], 3, 2);
         restored.reset();
-        assert_eq!(restored.neurons[0].refractory_remaining, 0);
-        assert_eq!(restored.neurons[0].refractory_steps, 3);
+        assert_refractory_state(&restored.neurons[0], 3, 0);
         assert_eq!(restored.step(&[1.0], &mods).unwrap(), [0]);
 
         let legacy_neuron = json["neurons"][0].as_object_mut().unwrap();
         legacy_neuron.remove("refractory_steps");
         legacy_neuron.remove("refractory_remaining");
         let mut old: SpikingNetwork = serde_json::from_value(json).unwrap();
-        assert_eq!(old.neurons[0].refractory_steps, 0);
-        assert_eq!(old.neurons[0].refractory_remaining, 0);
+        assert_refractory_state(&old.neurons[0], 0, 0);
         assert_eq!(old.step(&[1.0], &mods).unwrap(), [0]);
     }
 
@@ -2824,23 +2826,21 @@ mod tests {
 
         network.reset();
 
-        assert_eq!(network.global_step, 0);
-        assert_eq!(network.input_spike_times, vec![-1]);
-        assert_eq!(network.predictive_state, vec![0.0]);
+        let iz = &network.iz_neurons[0];
+        let reset_state = RuntimeStateBits {
+            global_step: 0,
+            input_spike_times: vec![-1],
+            predictive_state: vec![0.0_f32.to_bits()],
+            lif: vec![(0.0_f32.to_bits(), false, -1)],
+            iz: vec![(iz.c.to_bits(), (iz.b * iz.c).to_bits(), -1)],
+        };
+        assert_eq!(RuntimeStateBits::capture(&network), reset_state);
         assert_eq!(network.modulators, NeuroModulators::default());
 
         let lif = &network.neurons[0];
-        assert_eq!(lif.membrane_potential, 0.0);
-        assert!(!lif.last_spike);
-        assert_eq!(lif.last_spike_time, -1);
         assert_eq!(lif.threshold, current_threshold);
         assert_eq!(lif.decay_rate, current_decay);
         assert_eq!(lif.weights, learned_weights);
-
-        let iz = &network.iz_neurons[0];
-        assert_eq!(iz.v, iz.c);
-        assert_eq!(iz.u, iz.b * iz.c);
-        assert_eq!(iz.last_spike_time, -1);
     }
 
     #[test]
@@ -3039,6 +3039,23 @@ mod tests {
         assert_eq!(network.neurons[0].weights[0], WEIGHT_BUDGET);
     }
 
+    #[track_caller]
+    fn assert_normalized_weights(weights: &[f32]) {
+        let total = weights.iter().sum::<f32>();
+        assert!((total - WEIGHT_BUDGET).abs() < 1e-5, "L1 total was {total}");
+        for (channel, expected) in [1.5, 0.5].into_iter().enumerate() {
+            assert!(
+                (weights[channel] - expected).abs() < 1e-5,
+                "channel {channel}: {weights:?}"
+            );
+        }
+        assert_eq!(
+            &weights[2..],
+            &[0.0, 0.0],
+            "unconnected channels must stay at zero"
+        );
+    }
+
     #[test]
     fn test_dopamine_silent_step_renormalizes_caller_edited_weights() {
         // While the dopamine-derived learning rate is ~0, `apply_stdp` cannot
@@ -3056,18 +3073,7 @@ mod tests {
 
         network.step(&[0.0; 4], &no_reward).expect("length matches");
 
-        let total: f32 = network.neurons[0].weights.iter().sum();
-        assert!(
-            (total - WEIGHT_BUDGET).abs() < 1e-5,
-            "an unrewarded step must still police the L1 budget: got {total}"
-        );
-        assert!((network.neurons[0].weights[0] - 1.5).abs() < 1e-5);
-        assert!((network.neurons[0].weights[1] - 0.5).abs() < 1e-5);
-        assert_eq!(
-            network.neurons[0].weights[2], 0.0,
-            "an unconnected synapse must stay unconnected"
-        );
-        assert_eq!(network.neurons[0].weights[3], 0.0);
+        assert_normalized_weights(&network.neurons[0].weights);
     }
 
     #[test]
@@ -3111,16 +3117,11 @@ mod tests {
 
         network.step(&[1.0, 0.0], &reward).expect("length matches");
 
-        let w0 = network.neurons[0].weights[0];
-        let total: f32 = network.neurons[0].weights.iter().sum();
-        assert!(
-            w0 > 1.2,
-            "a rewarded step must still convert traces into weight: {w0}"
-        );
-        assert_eq!(
-            network.neurons[0].weights[1], 0.6,
-            "a silent channel's weight must not move"
-        );
+        let weights = &network.neurons[0].weights;
+        assert!(weights[0] > 1.2, "reward should increase the active weight");
+        assert_eq!(weights[1], 0.6, "a silent channel's weight must not move");
+
+        let total: f32 = weights.iter().sum();
         assert!(
             (total - 1.8).abs() < 0.01,
             "a rewarded opted-out step must add the STDP delta, not rescale: {total}"
@@ -3156,15 +3157,7 @@ mod tests {
         // the budget, keeps unconnected synapses zero, leaves blanks blank.
         network.renormalize_weights();
 
-        let total: f32 = network.neurons[0].weights.iter().sum();
-        assert!(
-            (total - WEIGHT_BUDGET).abs() < 1e-5,
-            "the explicit pass must police the L1 budget: got {total}"
-        );
-        assert!((network.neurons[0].weights[0] - 1.5).abs() < 1e-5);
-        assert!((network.neurons[0].weights[1] - 0.5).abs() < 1e-5);
-        assert_eq!(network.neurons[0].weights[2], 0.0);
-        assert_eq!(network.neurons[0].weights[3], 0.0);
+        assert_normalized_weights(&network.neurons[0].weights);
         assert!(
             network.neurons[1].weights.iter().all(|&w| w == 0.0),
             "a blank neuron must stay blank under the explicit pass"
@@ -3440,26 +3433,15 @@ mod tests {
 
     #[test]
     fn test_non_finite_class_distinguishes_nan_and_signed_infinities() {
-        assert_eq!(NonFiniteClass::classify(0.0), None);
-        assert_eq!(NonFiniteClass::classify(-0.0), None);
-        assert_eq!(NonFiniteClass::classify(f32::MAX), None);
-        assert_eq!(NonFiniteClass::classify(f32::MIN), None);
-        assert_eq!(
-            NonFiniteClass::classify(f32::NAN),
-            Some(NonFiniteClass::Nan)
-        );
-        assert_eq!(
-            NonFiniteClass::classify(-f32::NAN),
-            Some(NonFiniteClass::Nan)
-        );
-        assert_eq!(
-            NonFiniteClass::classify(f32::INFINITY),
-            Some(NonFiniteClass::PosInfinity)
-        );
-        assert_eq!(
-            NonFiniteClass::classify(f32::NEG_INFINITY),
-            Some(NonFiniteClass::NegInfinity)
-        );
+        for value in [0.0, -0.0, f32::MAX, f32::MIN] {
+            assert_eq!(NonFiniteClass::classify(value), None, "{value:?}");
+        }
+        for (value, class) in NON_FINITE_CASES
+            .into_iter()
+            .chain([(-f32::NAN, NonFiniteClass::Nan)])
+        {
+            assert_eq!(NonFiniteClass::classify(value), Some(class), "{value:?}");
+        }
     }
 
     #[test]
@@ -3724,30 +3706,54 @@ mod tests {
 
     #[test]
     fn test_step_error_display_names_index_field_and_class() {
-        assert_eq!(
-            StepError::InputLenMismatch {
-                expected: 16,
-                got: 2
-            }
-            .to_string(),
-            "expected 16 input values, got 2"
-        );
-        assert_eq!(
-            StepError::NonFiniteStimulus {
-                index: 7,
-                class: NonFiniteClass::Nan
-            }
-            .to_string(),
-            "non-finite stimulus at index 7: NaN"
-        );
-        assert_eq!(
-            StepError::NonFiniteModulator {
-                field: ModulatorField::Norepinephrine,
-                class: NonFiniteClass::PosInfinity
-            }
-            .to_string(),
-            "non-finite modulator norepinephrine: +inf"
-        );
+        let cases = [
+            (
+                StepError::InputLenMismatch {
+                    expected: 16,
+                    got: 2,
+                },
+                "expected 16 input values, got 2",
+            ),
+            (
+                StepError::NonFiniteStimulus {
+                    index: 7,
+                    class: NonFiniteClass::Nan,
+                },
+                "non-finite stimulus at index 7: NaN",
+            ),
+            (
+                StepError::NonFiniteModulator {
+                    field: ModulatorField::Norepinephrine,
+                    class: NonFiniteClass::PosInfinity,
+                },
+                "non-finite modulator norepinephrine: +inf",
+            ),
+            (
+                StepError::NonFiniteModulator {
+                    field: ModulatorField::Serotonin,
+                    class: NonFiniteClass::NegInfinity,
+                },
+                "non-finite modulator serotonin: -inf",
+            ),
+            (
+                StepError::NonFiniteModulator {
+                    field: ModulatorField::Acetylcholine,
+                    class: NonFiniteClass::Nan,
+                },
+                "non-finite modulator acetylcholine: NaN",
+            ),
+            (
+                StepError::CheckpointShapeMismatch {
+                    field: ChannelVector::InputSpikeTimes,
+                    expected: 4,
+                    got: 3,
+                },
+                "input_spike_times has 3 entries, expected 4",
+            ),
+        ];
+        for (error, message) in cases {
+            assert_eq!(error.to_string(), message);
+        }
         assert_eq!(NonFiniteClass::NegInfinity.to_string(), "-inf");
     }
 
@@ -3771,10 +3777,7 @@ mod tests {
         mix_u64(h, u64::from(x.to_bits()))
     }
 
-    /// Hash LIF spike ids plus the RNG-visible / learned state after a run.
-    fn network_trace_hash(network: &SpikingNetwork, spikes: &[Vec<usize>]) -> u64 {
-        let mut h = 0xC0FF_EE01_u64;
-        h = mix_u64(h, network.global_step as u64);
+    fn hash_spike_ids(mut h: u64, spikes: &[Vec<usize>]) -> u64 {
         for ids in spikes {
             h = mix_u64(h, ids.len() as u64);
             for &i in ids {
@@ -3782,6 +3785,14 @@ mod tests {
             }
             h = mix_u64(h, 0xFF);
         }
+        h
+    }
+
+    /// Hash LIF spike ids plus the RNG-visible / learned state after a run.
+    fn network_trace_hash(network: &SpikingNetwork, spikes: &[Vec<usize>]) -> u64 {
+        let mut h = 0xC0FF_EE01_u64;
+        h = mix_u64(h, network.global_step as u64);
+        h = hash_spike_ids(h, spikes);
         for &t in &network.input_spike_times {
             h = mix_u64(h, t as u64);
         }
@@ -3835,14 +3846,7 @@ mod tests {
 
         assert_eq!(hash_a, hash_b, "same seed must replay the same trace hash");
         assert_eq!(spikes_a, spikes_b);
-        assert_eq!(net_a.input_spike_times, net_b.input_spike_times);
-        assert_eq!(
-            net_a.get_membrane_potentials(),
-            net_b.get_membrane_potentials()
-        );
-        for (left, right) in net_a.neurons.iter().zip(net_b.neurons.iter()) {
-            assert_eq!(left.weights, right.weights);
-        }
+        assert_eq!(capture_engine(&net_a), capture_engine(&net_b));
     }
 
     #[test]
@@ -4168,17 +4172,22 @@ mod tests {
 
         assert_eq!(FrozenStateBits::capture(&network), before_frozen);
         assert_eq!(network.global_step, before_runtime.global_step + 1);
-        assert_ne!(network.input_spike_times, before_runtime.input_spike_times);
-        assert_ne!(
-            RuntimeStateBits::capture(&network).predictive_state,
-            before_runtime.predictive_state
-        );
         assert!(
             !spikes.is_empty(),
             "frozen evaluation must still expose spikes"
         );
-        assert!(spikes.iter().all(|&id| network.neurons[id].last_spike));
-        assert_ne!(RuntimeStateBits::capture(&network).iz, before_runtime.iz);
+        let fired: Vec<_> = network
+            .neurons
+            .iter()
+            .enumerate()
+            .filter_map(|(id, neuron)| neuron.last_spike.then_some(id))
+            .collect();
+        assert_eq!(spikes, fired);
+
+        let after = RuntimeStateBits::capture(&network);
+        assert_ne!(after.input_spike_times, before_runtime.input_spike_times);
+        assert_ne!(after.predictive_state, before_runtime.predictive_state);
+        assert_ne!(after.iz, before_runtime.iz);
     }
 
     #[test]
@@ -4722,18 +4731,18 @@ mod tests {
         .expect("repair permits retry");
         assert_eq!(network.global_step, 1);
         assert!(network.predictive_state.iter().all(|v| v.is_finite()));
-        assert!(
-            network
-                .neurons
-                .iter()
-                .all(|n| n.membrane_potential.is_finite())
-        );
-        assert!(
-            network
-                .iz_neurons
-                .iter()
-                .all(|n| n.v.is_finite() && n.u.is_finite())
-        );
+        for neuron in &network.neurons {
+            assert!(
+                neuron.membrane_potential.is_finite(),
+                "{path:?}: {neuron:?}"
+            );
+        }
+        for neuron in &network.iz_neurons {
+            assert!(
+                neuron.v.is_finite() && neuron.u.is_finite(),
+                "{path:?}: {neuron:?}"
+            );
+        }
     }
 
     #[test]
@@ -4892,17 +4901,12 @@ mod tests {
                 let mut restored: SpikingNetwork =
                     serde_json::from_str(&serde_json::to_string(&checkpoint_run).unwrap()).unwrap();
                 for _ in 0..7 {
-                    assert_eq!(
-                        path.step(&mut restored, (&[0.5; 4], &mods), &mut restored_rng)
-                            .unwrap(),
-                        path.step(&mut uninterrupted, (&[0.5; 4], &mods), &mut rng)
-                            .unwrap(),
-                    );
+                    let frame = (&[0.5; 4][..], &mods);
+                    let actual = path.step(&mut restored, frame, &mut restored_rng).unwrap();
+                    let expected = path.step(&mut uninterrupted, frame, &mut rng).unwrap();
+                    assert_eq!(actual, expected);
                     assert_eq!(capture_network(&restored), capture_network(&uninterrupted));
-                    assert_eq!(
-                        RuntimeStateBits::capture(&restored),
-                        RuntimeStateBits::capture(&uninterrupted)
-                    );
+                    assert_eq!(capture_engine(&restored), capture_engine(&uninterrupted));
                 }
                 assert_eq!(rng.next_u64(), restored_rng.next_u64());
                 assert_eq!(restored.global_step, 12);

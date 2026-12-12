@@ -4,6 +4,7 @@
 [![Coverage](https://codecov.io/gh/Limen-Neural/neuromod/graph/badge.svg)](https://codecov.io/gh/Limen-Neural/neuromod)
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/fae94ec218cc47e4b848a473c3b46f9a)](https://app.codacy.com/gh/Limen-Neural/neuromod/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![Maintainability: Qlty](https://qlty.sh/gh/Limen-Neural/projects/neuromod/maintainability.svg)](https://qlty.sh/gh/Limen-Neural/projects/neuromod)
+[![CodeScene Average Code Health for neuromod](https://codescene.io/projects/85251/status-badges/average-code-health?component-name=Neuromod)](https://codescene.io/projects/85251/architecture/biomarkers?component=Neuromod)
 [![crates.io](https://img.shields.io/crates/v/neuromod.svg?label=crates.io)](https://crates.io/crates/neuromod)
 [![docs.rs](https://docs.rs/neuromod/badge.svg)](https://docs.rs/neuromod)
 [![License](https://img.shields.io/crates/l/neuromod.svg)](https://github.com/Limen-Neural/neuromod#license)

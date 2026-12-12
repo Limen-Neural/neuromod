@@ -32,6 +32,9 @@ exclude = [
     # Standalone parity-fixture generator (own empty [workspace] table). Kept
     # out of the published crate; it is a dev-only offline tool, not library code.
     "tests/reference/corinth_gif/",
+    # Standalone published-0.7.0 checkpoint fixture generator (own empty
+    # [workspace] table). Kept out of the published crate.
+    "tests/reference/neuromod_0_7_checkpoint/",
     # Dev-only, offline, boundary-isolated NIR->neuromod interop smoke harness
     # (own empty [workspace] table). Kept out of the published crate; it depends
     # on nir-rs/hdf5, which neuromod must never gain.
@@ -51,6 +54,8 @@ documentation = "https://docs.rs/neuromod"
 exclude = [
     "examples/crates-io-standalone",
     "tests/reference/corinth_gif",
+    # Published-0.7.0 checkpoint fixture generator; its own workspace root.
+    "tests/reference/neuromod_0_7_checkpoint",
     # Boundary-isolated NIR->neuromod interop smoke harness; its own workspace
     # root. Excluded so neuromod's build/test never absorbs it or its nir-rs/hdf5 deps.
     "tests/reference/nir_huggingface",

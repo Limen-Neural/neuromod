@@ -803,15 +803,15 @@ channel-vector validation and live `SparseGifHiddenLayer` numeric checks, or
    version = version_match.group(1)
    escaped = re.escape(version)
 
-   # Intentional abbreviated pin for the registry-only demo; never the release version.
-   registry_demo_pins = {"0.5"}
+   # The registry demo and the installation examples use published versions.
+   registry_example_pins = {"0.5", "0.7.0"}
    pins = set(
        re.findall(
            r'neuromod\s*=\s*(?:\{\s*version\s*=\s*)?"([^"]+)"', readme
        )
    )
    require(pins, "no neuromod dependency pins found in README.md")
-   stale = pins - {version} - registry_demo_pins
+   stale = pins - {version} - registry_example_pins
    require(not stale, f"stale neuromod pins in README.md: {sorted(stale)}")
 
    headings = re.findall(rf"^## \[{escaped}\].*$", changelog, re.M)

@@ -43,25 +43,23 @@ use super::rm_stdp::*;
 const WEIGHT_BUDGET: f32 = 2.0;
 const PRED_ALPHA: f32 = 0.1;
 const PRED_ERR_WEIGHT: f32 = 0.5;
-const DEFAULT_LATERAL_INHIBITION_STRENGTH: f32 = 0.05;
-
-fn default_lateral_inhibition_strength() -> f32 {
-    DEFAULT_LATERAL_INHIBITION_STRENGTH
+fn default_inhibition_strength() -> f32 {
+    0.05
 }
 
-fn effective_lateral_inhibition_strength(strength: f32) -> f32 {
+fn effective_inhibition_strength(strength: f32) -> f32 {
     if strength.is_finite() && strength >= 0.0 {
         strength
     } else {
-        default_lateral_inhibition_strength()
+        default_inhibition_strength()
     }
 }
 
-fn serialize_lateral_inhibition_strength<S: serde::Serializer>(
+fn serialize_inhibition_strength<S: serde::Serializer>(
     strength: &f32,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    serializer.serialize_f32(effective_lateral_inhibition_strength(*strength))
+    serializer.serialize_f32(effective_inhibition_strength(*strength))
 }
 
 /// Classification of a non-finite `f32` rejected by [`SpikingNetwork::step`].
@@ -170,9 +168,9 @@ impl fmt::Display for ChannelVector {
 /// a `_` wildcard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepError {
-    /// `stimuli.len()` did not match the network's `num_channels`.
+    /// Input length differed from the channel count (or LIF count for direct currents).
     ///
-    /// This is specific to the caller-supplied stimulus slice. A deserialized
+    /// This is specific to the caller-supplied input slice. A deserialized
     /// per-channel state vector whose length disagrees with `num_channels` is
     /// reported by [`Self::CheckpointShapeMismatch`] instead.
     InputLenMismatch { expected: usize, got: usize },
@@ -212,7 +210,7 @@ impl fmt::Display for StepError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InputLenMismatch { expected, got } => {
-                write!(f, "expected {expected} input channels, got {got}")
+                write!(f, "expected {expected} input values, got {got}")
             }
             Self::NonFiniteStimulus { index, class } => {
                 write!(f, "non-finite stimulus at index {index}: {class}")
@@ -397,20 +395,19 @@ pub struct SpikingNetwork {
     /// `tau`; use [`SpikingNetwork::set_rm_stdp_config`] to update both.
     #[serde(default)]
     pub stdp_config: RmStdpConfig,
-    /// Polarity of channel drive to the LIF bank (default: magnitude-only).
+    /// Membrane potential subtracted from each non-firing LIF cell when any
+    /// LIF cell fires. Defaults to 0.05. Zero disables lateral inhibition.
+    /// Negative or non-finite values fall back to 0.05. Checkpoint writes
+    /// use the same finite fallback so JSON remains readable.
+    #[serde(
+        default = "default_inhibition_strength",
+        alias = "lateral_inhibition_strength",
+        serialize_with = "serialize_inhibition_strength"
+    )]
+    pub inhibition_strength: f32,
+    /// Channel polarity for LIF drive. Prediction and encoding always use magnitude.
     #[serde(default)]
     pub stimulus_mode: StimulusMode,
-    /// Potential subtracted from each non-firing LIF neuron when any LIF
-    /// neuron spikes. The subtraction applies once per step and floors the
-    /// membrane at zero. Defaults to 0.05; set to 0.0 to skip inhibition.
-    /// Negative and non-finite values use the default for steps and when
-    /// writing a checkpoint. This keeps a checkpoint readable even if a
-    /// caller writes an invalid value directly to this public field.
-    #[serde(
-        default = "default_lateral_inhibition_strength",
-        serialize_with = "serialize_lateral_inhibition_strength"
-    )]
-    pub lateral_inhibition_strength: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -494,8 +491,8 @@ impl SpikingNetwork {
             input_spike_times: vec![-1; num_channels],
             predictive_state: vec![0.0; num_channels],
             stdp_config,
+            inhibition_strength: default_inhibition_strength(),
             stimulus_mode: StimulusMode::default(),
-            lateral_inhibition_strength: default_lateral_inhibition_strength(),
         }
     }
 
@@ -629,9 +626,9 @@ impl SpikingNetwork {
     ///    A refractory neuron holds at zero, consumes one countdown step, and
     ///    does not fire. A new spike starts [`LifNeuron::refractory_steps`]
     ///    blocked steps.
-    /// 7. If any LIF neuron spiked, subtract [`Self::lateral_inhibition_strength`]
-    ///    once from each non-firing LIF cell and floor its membrane at zero.
-    ///    A strength of zero skips this pass.
+    /// 7. If any LIF neuron spiked, subtract [`Self::inhibition_strength`] once
+    ///    from each non-firing LIF cell and floor its membrane at zero.
+    ///    Zero skips this pass; negative or non-finite strengths use 0.05.
     /// 8. R-STDP on LIF weights (`apply_stdp`): decay and accumulate every
     ///    [`crate::EligibilityTrace`] regardless of dopamine, then convert traces
     ///    into weight changes only when the dopamine-derived learning rate is
@@ -788,7 +785,32 @@ impl SpikingNetwork {
         self.step_with_rng_mode(stimuli, modulators, rng, StepMode::Frozen)
     }
 
-    /// Shared preflight precedes counter mutation, frozen snapshots, and RNG draws.
+    /// Drive each LIF neuron with its own finite signed current for one normal step.
+    /// Supply exactly one value per LIF neuron in bank order. Current enters
+    /// before leak, bypassing channel weights, surprise, the 0.45 input gain,
+    /// and stress scaling. Firing is evaluated before the membrane is floored
+    /// at zero. Refractory holds, lateral inhibition, and learning still apply.
+    /// Set [`Self::inhibition_strength`] to zero for independent LIF neurons.
+    ///
+    /// Channel inputs are silent on this step: their predictions decay toward
+    /// zero and their spike timestamps are preserved. Length and non-finite
+    /// stimulus errors refer to the neuron current slice.
+    pub fn step_with_neuron_currents(
+        &mut self,
+        currents: &[f32],
+        modulators: &NeuroModulators,
+    ) -> Result<Vec<usize>, StepError> {
+        validate_step_inputs(currents, self.neurons.len(), modulators)?;
+        self.step_with_lif_drive(modulators, StepMode::Normal, StimulusMode::Signed, |net| {
+            for prediction in &mut net.predictive_state {
+                *prediction *= 1.0 - PRED_ALPHA;
+            }
+            for (neuron, &current) in net.neurons.iter_mut().zip(currents) {
+                neuron.integrate(current);
+            }
+        })
+    }
+
     fn step_with_rng_mode<R: Rng + ?Sized>(
         &mut self,
         stimuli: &[f32],
@@ -797,7 +819,16 @@ impl SpikingNetwork {
         mode: StepMode,
     ) -> Result<Vec<usize>, StepError> {
         validate_step_inputs(stimuli, self.num_channels, modulators)?;
+        self.step_with_lif_drive(modulators, mode, self.stimulus_mode, |net| {
+            let stress_multiplier = (1.0 - modulators.norepinephrine).max(0.1);
+            let drive = net.update_predictive_drive(stimuli);
+            net.encode_input_spikes(stimuli, rng);
+            net.integrate_lif_bank(&drive, stress_multiplier);
+        })
+    }
 
+    /// Check stored state before taking snapshots, advancing the counter, or driving neurons.
+    fn checked_next_step(&self) -> Result<i64, StepError> {
         // A malformed self-describing checkpoint (or a hand-edited public field)
         // can leave `predictive_state` or `input_spike_times` a different length
         // than `num_channels`. Both are indexed by channel below
@@ -825,12 +856,21 @@ impl SpikingNetwork {
                 global_step: self.global_step,
             });
         }
-        let next_step = self
-            .global_step
+        self.global_step
             .checked_add(1)
             .ok_or(StepError::StepCounterExhausted {
                 global_step: self.global_step,
-            })?;
+            })
+    }
+
+    fn step_with_lif_drive(
+        &mut self,
+        modulators: &NeuroModulators,
+        mode: StepMode,
+        firing_mode: StimulusMode,
+        drive_lif: impl FnOnce(&mut Self),
+    ) -> Result<Vec<usize>, StepError> {
+        let next_step = self.checked_next_step()?;
         let frozen = match mode {
             StepMode::Normal => None,
             StepMode::Frozen => Some(FrozenSnapshot::capture(self)),
@@ -839,14 +879,10 @@ impl SpikingNetwork {
         self.global_step = next_step;
         self.modulators = *modulators;
 
-        let stress_multiplier = (1.0 - self.modulators.norepinephrine).max(0.1);
         let learning_rate = 0.5 * self.modulators.dopamine;
-
         self.retune_lif_from_modulators(learning_rate);
-        let drive = self.update_predictive_drive(stimuli);
-        self.encode_input_spikes(stimuli, rng);
-        self.integrate_lif_bank(&drive, stress_multiplier);
-        let spike_ids = self.fire_lif_and_inhibit();
+        drive_lif(self);
+        let spike_ids = self.fire_lif_and_inhibit(firing_mode);
         if matches!(mode, StepMode::Normal) {
             self.apply_stdp(learning_rate);
             if self.stdp_config.renormalize_weights {
@@ -934,10 +970,10 @@ impl SpikingNetwork {
     ///
     /// The current step's `last_spike` flags provide O(1) membership without a
     /// duplicate mask. Reserving the bank size avoids output reallocations.
-    fn fire_lif_and_inhibit(&mut self) -> Vec<usize> {
+    fn fire_lif_and_inhibit(&mut self, firing_mode: StimulusMode) -> Vec<usize> {
         let mut spike_ids = Vec::with_capacity(self.neurons.len());
         for (i, neuron) in self.neurons.iter_mut().enumerate() {
-            if self.stimulus_mode.check_lif_fire(neuron) {
+            if firing_mode.check_lif_fire(neuron) {
                 neuron.last_spike = true;
                 neuron.last_spike_time = self.global_step;
                 spike_ids.push(i);
@@ -946,7 +982,7 @@ impl SpikingNetwork {
             }
         }
 
-        let strength = effective_lateral_inhibition_strength(self.lateral_inhibition_strength);
+        let strength = effective_inhibition_strength(self.inhibition_strength);
         if !spike_ids.is_empty() && strength > 0.0 {
             for neuron in &mut self.neurons {
                 if !neuron.last_spike {
@@ -960,7 +996,7 @@ impl SpikingNetwork {
     #[inline]
     #[cfg(test)]
     fn fire_and_inhibit(&mut self) -> Vec<usize> {
-        self.fire_lif_and_inhibit()
+        self.fire_lif_and_inhibit(self.stimulus_mode)
     }
 
     /// Scale every LIF neuron's weights toward the L1 budget, then enforce the
@@ -1224,8 +1260,8 @@ impl Default for SpikingNetwork {
             input_spike_times: vec![-1; num_channels],
             predictive_state: vec![0.0; num_channels],
             stdp_config,
+            inhibition_strength: default_inhibition_strength(),
             stimulus_mode: StimulusMode::default(),
-            lateral_inhibition_strength: default_lateral_inhibition_strength(),
         }
     }
 }
@@ -1284,6 +1320,166 @@ mod tests {
             .expect("valid input length should pass");
         assert_eq!(network.global_step, 1);
         assert!(spikes.len() <= network.neurons.len());
+    }
+
+    #[test]
+    fn refractory_hold_survives_checkpoint_and_frozen_steps() {
+        let mut net = SpikingNetwork::with_dimensions(1, 0, 1);
+        let mods = NeuroModulators::default();
+        net.neurons[0].weights[0] = 2.0;
+        let mut legacy = serde_json::to_value(&net).unwrap();
+        let cell = legacy["neurons"][0].as_object_mut().unwrap();
+        cell.remove("refractory_steps");
+        cell.remove("refractory_remaining");
+        net = serde_json::from_value(legacy).unwrap();
+        assert_eq!(net.neurons[0].refractory_steps, 0);
+        assert_eq!(net.neurons[0].refractory_remaining, 0);
+        net.neurons[0].refractory_steps = 2;
+        assert_eq!(net.step_frozen(&[1.0], &mods).unwrap(), [0]);
+        assert_eq!(net.neurons[0].refractory_remaining, 0);
+        assert_eq!(net.step(&[1.0], &mods).unwrap(), [0]);
+        net = serde_json::from_value(serde_json::to_value(&net).unwrap()).unwrap();
+        assert_eq!(net.neurons[0].refractory_steps, 2);
+        assert!(net.step_frozen(&[1.0], &mods).unwrap().is_empty());
+        assert_eq!(net.neurons[0].refractory_remaining, 2);
+        for remaining in [1, 0] {
+            assert!(net.step(&[1.0], &mods).unwrap().is_empty());
+            assert_eq!(net.neurons[0].membrane_potential, 0.0);
+            assert_eq!(net.neurons[0].refractory_remaining, remaining);
+            assert!(!net.neurons[0].last_spike);
+            assert_eq!(net.neurons[0].last_spike_time, 2);
+        }
+        assert_eq!(net.step(&[1.0], &mods).unwrap(), [0]);
+        net.reset();
+        assert_eq!(net.neurons[0].refractory_remaining, 0);
+        assert_eq!(net.neurons[0].refractory_steps, 2);
+    }
+
+    #[test]
+    fn direct_currents_enter_before_leak_and_preserve_refractory_holds() {
+        let mut net = SpikingNetwork::with_dimensions(1, 0, 1);
+        let neuron = &mut net.neurons[0];
+        neuron.pinned = true;
+        neuron.threshold = 10.0;
+        neuron.decay_rate = 0.25;
+        neuron.membrane_potential = 0.5;
+        neuron.refractory_steps = 2;
+        let mods = NeuroModulators::default();
+        let error = net.step_with_neuron_currents(&[], &mods).unwrap_err();
+        assert_eq!(error.to_string(), "expected 1 input values, got 0");
+        assert!(
+            net.step_with_neuron_currents(&[0.5], &mods)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(net.neurons[0].membrane_potential, 0.75);
+        net.neurons[0].threshold = 0.5;
+        assert_eq!(net.step_with_neuron_currents(&[0.5], &mods).unwrap(), [0]);
+        for remaining in [1, 0] {
+            assert!(
+                net.step_with_neuron_currents(&[10.0], &mods)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(net.neurons[0].refractory_remaining, remaining);
+            assert_eq!(net.neurons[0].membrane_potential, 0.0);
+        }
+        assert_eq!(net.step_with_neuron_currents(&[1.0], &mods).unwrap(), [0]);
+    }
+
+    #[test]
+    fn inhibitory_direct_current_cannot_trigger_a_zero_threshold_spike() {
+        for mode in [StimulusMode::Magnitude, StimulusMode::Signed] {
+            let mut net = SpikingNetwork::with_dimensions(1, 0, 1);
+            net.stimulus_mode = mode;
+            let neuron = &mut net.neurons[0];
+            neuron.pinned = true;
+            neuron.threshold = 0.0;
+            neuron.decay_rate = 0.0;
+
+            let spikes = net
+                .step_with_neuron_currents(&[-0.5], &NeuroModulators::default())
+                .unwrap();
+
+            assert!(spikes.is_empty());
+            assert_eq!(net.neurons[0].membrane_potential, 0.0);
+            assert_eq!(net.neurons[0].last_spike_time, -1);
+        }
+    }
+
+    #[test]
+    fn direct_currents_bypass_channel_weights_and_gain() {
+        let mut net = SpikingNetwork::with_dimensions(2, 0, 1);
+        net.inhibition_strength = 0.0;
+        net.predictive_state[0] = 1.0;
+        for n in &mut net.neurons {
+            n.weights[0] = 0.5;
+            n.decay_rate = 0.0;
+            n.threshold = 1.0;
+            n.pinned = true;
+        }
+        let mods = NeuroModulators::default();
+        let before = serde_json::to_value(&net).unwrap();
+        for bad in [&[1.0][..], &[1.0, f32::INFINITY]] {
+            assert!(net.step_with_neuron_currents(bad, &mods).is_err());
+            assert_eq!(serde_json::to_value(&net).unwrap(), before);
+        }
+        assert_eq!(
+            net.step_with_neuron_currents(&[1.0, 0.25], &mods).unwrap(),
+            [0]
+        );
+        assert_eq!(net.neurons[1].membrane_potential, 0.25);
+        assert_ne!(net.neurons[1].weights[0], 0.5);
+        assert_eq!(net.predictive_state, [1.0 - PRED_ALPHA]);
+        assert_eq!(net.input_spike_times, [-1]);
+        net.step_with_neuron_currents(&[0.0, 0.25], &mods).unwrap();
+        assert_eq!(net.neurons[1].membrane_potential, 0.5);
+        net.step_with_neuron_currents(&[0.0, -1.0], &mods).unwrap();
+        assert_eq!(net.neurons[1].membrane_potential, 0.0);
+    }
+
+    #[test]
+    fn signed_drive_inhibits_while_encoding_magnitude() {
+        let mut net = SpikingNetwork::with_dimensions(1, 0, 1);
+        let n = &mut net.neurons[0];
+        n.pinned = true;
+        n.threshold = 10.0;
+        n.decay_rate = 0.0;
+        n.weights[0] = 2.0;
+        n.membrane_potential = 2.0;
+        net.stimulus_mode = StimulusMode::Signed;
+        let mods = NeuroModulators::default();
+        net.step(&[-1.0], &mods).unwrap();
+        assert!((0.0..2.0).contains(&net.neurons[0].membrane_potential));
+        assert_eq!(net.predictive_state, [PRED_ALPHA]);
+        assert_eq!(net.input_spike_times, [1]);
+        for _ in 0..3 {
+            net.step(&[-1.0], &mods).unwrap();
+        }
+        assert_eq!(net.neurons[0].membrane_potential, 0.0);
+        net.step(&[1.0], &mods).unwrap();
+        assert!(net.neurons[0].membrane_potential > 0.0);
+    }
+
+    #[test]
+    fn configured_inhibition_is_applied_once_and_checkpointed() {
+        let net = SpikingNetwork::with_dimensions(2, 0, 0);
+        let mut legacy = serde_json::to_value(&net).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("inhibition_strength");
+        let mut net: SpikingNetwork = serde_json::from_value(legacy).unwrap();
+        assert_eq!(net.inhibition_strength, 0.05);
+        for strength in [0.0, 0.125] {
+            net.inhibition_strength = strength;
+            net = serde_json::from_value(serde_json::to_value(&net).unwrap()).unwrap();
+            net.neurons[0].membrane_potential = 1.0;
+            net.neurons[1].threshold = 1.0;
+            net.neurons[1].membrane_potential = 0.5;
+            assert_eq!(net.fire_and_inhibit(), [0]);
+            assert_eq!(net.neurons[1].membrane_potential, 0.5 - strength);
+        }
     }
 
     #[test]
@@ -2145,94 +2341,6 @@ mod tests {
     }
 
     #[test]
-    fn lateral_inhibition_uses_the_configured_strength_and_zero_skips_the_pass() {
-        let mods = NeuroModulators::default();
-        for (strength, expected_strength) in [
-            (0.125, 0.125),
-            (0.0, 0.0),
-            (
-                DEFAULT_LATERAL_INHIBITION_STRENGTH,
-                DEFAULT_LATERAL_INHIBITION_STRENGTH,
-            ),
-            (-0.125, DEFAULT_LATERAL_INHIBITION_STRENGTH),
-            (f32::NAN, DEFAULT_LATERAL_INHIBITION_STRENGTH),
-            (f32::INFINITY, DEFAULT_LATERAL_INHIBITION_STRENGTH),
-        ] {
-            let mut net = SpikingNetwork::with_dimensions(3, 0, 1);
-            net.lateral_inhibition_strength = strength;
-            for (neuron, potential) in net.neurons.iter_mut().zip([0.75, 0.375, -0.125]) {
-                neuron.pinned = true;
-                neuron.threshold = 0.5;
-                neuron.decay_rate = 0.0;
-                neuron.membrane_potential = potential;
-            }
-            let mut rng = StdRng::seed_from_u64(1567);
-            assert_eq!(net.step_with_rng(&[0.0], &mods, &mut rng).unwrap(), [0]);
-            assert_eq!(net.neurons[0].membrane_potential, 0.0);
-            assert_eq!(net.neurons[1].membrane_potential, 0.375 - expected_strength);
-            // Negative membrane is allowed in magnitude mode. Zero must skip
-            // even the pass's floor, rather than subtract zero then clamp.
-            let expected = if expected_strength > 0.0 { 0.0 } else { -0.125 };
-            assert_eq!(net.neurons[2].membrane_potential, expected);
-        }
-    }
-
-    #[test]
-    fn lateral_inhibition_strength_round_trips_and_legacy_defaults_match() {
-        let mut net = SpikingNetwork::with_dimensions(2, 0, 1);
-        assert_eq!(net.lateral_inhibition_strength, 0.05);
-        assert_eq!(SpikingNetwork::default().lateral_inhibition_strength, 0.05);
-        net.lateral_inhibition_strength = 0.125;
-        let mut json = serde_json::to_value(&net).unwrap();
-        let mut restored: SpikingNetwork = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(restored.lateral_inhibition_strength, 0.125);
-        restored.reset();
-        assert_eq!(restored.lateral_inhibition_strength, 0.125);
-
-        json.as_object_mut()
-            .unwrap()
-            .remove("lateral_inhibition_strength");
-        let legacy: SpikingNetwork = serde_json::from_value(json).unwrap();
-        assert_eq!(legacy.lateral_inhibition_strength, 0.05);
-    }
-
-    #[test]
-    fn invalid_inhibition_strength_saves_and_restores_its_effective_default() {
-        let mods = NeuroModulators::default();
-        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.125] {
-            let mut net = SpikingNetwork::with_dimensions(2, 0, 1);
-            net.lateral_inhibition_strength = invalid;
-            for (neuron, potential) in net.neurons.iter_mut().zip([0.75, 0.375]) {
-                neuron.pinned = true;
-                neuron.threshold = 0.5;
-                neuron.decay_rate = 0.0;
-                neuron.membrane_potential = potential;
-            }
-
-            let json = serde_json::to_string(&net).unwrap();
-            let mut restored: SpikingNetwork = serde_json::from_str(&json).unwrap();
-            assert_eq!(
-                restored.lateral_inhibition_strength,
-                DEFAULT_LATERAL_INHIBITION_STRENGTH
-            );
-            assert_eq!(
-                net.lateral_inhibition_strength.to_bits(),
-                invalid.to_bits(),
-                "serialization must not mutate the live configuration"
-            );
-            let mut rng = StdRng::seed_from_u64(1567);
-            assert_eq!(
-                restored.step_with_rng(&[0.0], &mods, &mut rng).unwrap(),
-                [0]
-            );
-            assert_eq!(
-                restored.neurons[1].membrane_potential,
-                0.375 - DEFAULT_LATERAL_INHIBITION_STRENGTH
-            );
-        }
-    }
-
-    #[test]
     fn signed_stimulus_separates_inhibitory_drive_from_input_bookkeeping() {
         fn network(mode: StimulusMode) -> SpikingNetwork {
             let mut net = SpikingNetwork::with_dimensions(3, 0, 1);
@@ -2392,6 +2500,94 @@ mod tests {
         neuron.weights[0] = 2.0;
         neuron.refractory_steps = refractory_steps;
         network
+    }
+
+    #[test]
+    fn lateral_inhibition_uses_the_configured_strength_and_zero_skips_the_pass() {
+        let mods = NeuroModulators::default();
+        for (strength, expected_strength) in [
+            (0.125, 0.125),
+            (0.0, 0.0),
+            (-0.0, 0.0),
+            (0.05, 0.05),
+            (-0.125, 0.05),
+            (f32::NAN, 0.05),
+            (f32::INFINITY, 0.05),
+            (f32::NEG_INFINITY, 0.05),
+        ] {
+            let mut net = SpikingNetwork::with_dimensions(3, 0, 1);
+            net.inhibition_strength = strength;
+            for (neuron, potential) in net.neurons.iter_mut().zip([0.75, 0.375, -0.125]) {
+                neuron.pinned = true;
+                neuron.threshold = 0.5;
+                neuron.decay_rate = 0.0;
+                neuron.membrane_potential = potential;
+            }
+            let mut rng = StdRng::seed_from_u64(1567);
+            assert_eq!(net.step_with_rng(&[0.0], &mods, &mut rng).unwrap(), [0]);
+            assert_eq!(net.neurons[0].membrane_potential, 0.0);
+            assert_eq!(net.neurons[1].membrane_potential, 0.375 - expected_strength);
+            // Negative membrane is allowed in magnitude mode. Zero must skip
+            // even the pass's floor, rather than subtract zero then clamp.
+            let expected = if expected_strength > 0.0 { 0.0 } else { -0.125 };
+            assert_eq!(net.neurons[2].membrane_potential, expected);
+        }
+    }
+
+    #[test]
+    fn inhibition_strength_round_trips_and_legacy_defaults_match() {
+        let mut net = SpikingNetwork::with_dimensions(2, 0, 1);
+        assert_eq!(net.inhibition_strength, 0.05);
+        assert_eq!(SpikingNetwork::default().inhibition_strength, 0.05);
+        net.inhibition_strength = 0.125;
+        let mut json = serde_json::to_value(&net).unwrap();
+        let mut restored: SpikingNetwork = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored.inhibition_strength, 0.125);
+        restored.reset();
+        assert_eq!(restored.inhibition_strength, 0.125);
+
+        let strength = json
+            .as_object_mut()
+            .unwrap()
+            .remove("inhibition_strength")
+            .unwrap();
+        let mut alternate = json.clone();
+        alternate["lateral_inhibition_strength"] = strength;
+        let restored: SpikingNetwork = serde_json::from_value(alternate).unwrap();
+        assert_eq!(restored.inhibition_strength, 0.125);
+
+        let legacy: SpikingNetwork = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.inhibition_strength, 0.05);
+    }
+
+    #[test]
+    fn invalid_inhibition_strength_saves_and_restores_its_effective_default() {
+        let mods = NeuroModulators::default();
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.125] {
+            let mut net = SpikingNetwork::with_dimensions(2, 0, 1);
+            net.inhibition_strength = invalid;
+            for (neuron, potential) in net.neurons.iter_mut().zip([0.75, 0.375]) {
+                neuron.pinned = true;
+                neuron.threshold = 0.5;
+                neuron.decay_rate = 0.0;
+                neuron.membrane_potential = potential;
+            }
+
+            let json = serde_json::to_string(&net).unwrap();
+            let mut restored: SpikingNetwork = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.inhibition_strength, 0.05);
+            assert_eq!(
+                net.inhibition_strength.to_bits(),
+                invalid.to_bits(),
+                "serialization must not mutate the live configuration"
+            );
+            let mut rng = StdRng::seed_from_u64(1567);
+            assert_eq!(
+                restored.step_with_rng(&[0.0], &mods, &mut rng).unwrap(),
+                [0]
+            );
+            assert_eq!(restored.neurons[1].membrane_potential, 0.375 - 0.05);
+        }
     }
 
     #[test]
@@ -3534,7 +3730,7 @@ mod tests {
                 got: 2
             }
             .to_string(),
-            "expected 16 input channels, got 2"
+            "expected 16 input values, got 2"
         );
         assert_eq!(
             StepError::NonFiniteStimulus {

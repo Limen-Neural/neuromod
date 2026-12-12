@@ -199,7 +199,7 @@ fn main() {
 
 ## Step Errors
 
-`step` validates the call **before** mutating the network or drawing from the random-number generator (RNG). A stimulus length mismatch, a non-finite input, a stored per-channel state vector whose length disagrees with `num_channels`, a non-finite stored predictive value, or an exhausted tick counter returns a structured [`StepError`](https://docs.rs/neuromod/latest/neuromod/enum.StepError.html) and leaves every field unchanged (failure-atomic no-op). The default uses the existing `abs().clamp` magnitude path; set `network.stimulus_mode = StimulusMode::Signed` for negative values to contribute inhibitory LIF drive. Predictive state and input-spike bookkeeping still use magnitude.
+`step` validates the call **before** mutating the network or drawing from the random-number generator (RNG). A stimulus length mismatch, a non-finite input, a stored per-channel state vector whose length disagrees with `num_channels`, a non-finite stored predictive value, or an exhausted tick counter returns a structured [`StepError`](https://docs.rs/neuromod/latest/neuromod/enum.StepError.html) and leaves every field unchanged (failure-atomic no-op). Finite signed values still go through the existing `abs().clamp` magnitude path.
 
 A malformed self-describing checkpoint (or a hand-edited public field) can leave `predictive_state` or `input_spike_times` shorter or longer than `num_channels`. Those vectors deserialize as-is — decode never rejects them — but `step` indexes them by channel, so it returns `StepError::CheckpointShapeMismatch` (naming the offending vector) before any mutation or RNG draw rather than panicking on a short vector or silently dropping a long one mid-step. The check is limited to those two vectors; it does **not** police each neuron's `weights` / `eligibility` width, which the engine tolerates by design (see the neuron weight-width note below).
 
@@ -437,8 +437,10 @@ Set `network.stimulus_mode = StimulusMode::Signed` to let a negative
 channel subtract from the LIF membrane. It negates that channel's drive
 including surprise, treats weights as connection magnitudes for integration
 and plasticity, and floors the membrane at zero after evaluating whether the
-neuron fires. The floor cannot trigger a spike. Predictive state and input-spike
-times still use magnitude. `StimulusMode::Magnitude` remains the default.
+neuron fires. The floor cannot trigger a spike. Both `predictive_state` and input-spike
+encoding use the stimulus magnitude clamped to [0, 1]. In signed mode,
+normalization and reward updates write back connection magnitudes. A
+negative weight can therefore become positive in the next checkpoint. `StimulusMode::Magnitude` remains the default.
 
 Exhaustive `SpikingNetwork` literals need the new `stimulus_mode` field or
 `..SpikingNetwork::default()`. Self-describing checkpoints without it load
@@ -447,12 +449,12 @@ other 0.8 fields.
 
 ### 0.8 — configurable lateral inhibition
 
-`SpikingNetwork::lateral_inhibition_strength` defaults to the old `0.05`
+`SpikingNetwork::inhibition_strength` defaults to the old `0.05`
 global subtraction. Set it to `0.0` to skip lateral inhibition, or use a
 positive finite strength to subtract that amount once from each non-firing
 LIF neuron whenever at least one LIF neuron spikes, flooring each affected
-membrane at zero. Negative and non-finite values fall back to `0.05` for
-both stepping and checkpoint writes.
+membrane at zero. Negative and non-finite values fall back to `0.05` for both stepping
+and checkpoint writes. Explicit zero remains off.
 
 Exhaustive `SpikingNetwork` literals need the new field or
 `..SpikingNetwork::default()`. Old self-describing checkpoints default to
@@ -816,8 +818,12 @@ channel-vector validation and live `SparseGifHiddenLayer` numeric checks, or
    version = version_match.group(1)
    escaped = re.escape(version)
 
-   # The registry demo and the installation examples use published versions.
-   registry_example_pins = {"0.5", "0.7.0"}
+   # Only the installation section can use the prior release during development.
+   registry_example_pins = {"0.5"}
+   if version == "0.8.0" and "### Unreleased 0.8.0 checkout" in readme:
+       start = readme.index("### Published crate (crates.io)")
+       end = readme.index("### Unreleased 0.8.0 checkout", start)
+       readme = readme[:start] + readme[start:end].replace('"0.7.0"', '"0.8.0"') + readme[end:]
    pins = set(
        re.findall(
            r'neuromod\s*=\s*(?:\{\s*version\s*=\s*)?"([^"]+)"', readme

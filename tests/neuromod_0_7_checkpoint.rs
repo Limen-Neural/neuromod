@@ -1,6 +1,6 @@
 use neuromod::{NeuroModulators, SeedableRng, SpikingNetwork, StdRng, StepError, StimulusMode};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const FIXTURE: &str = include_str!("reference/neuromod_0_7_checkpoint.json");
 const REPLAY_ORACLE: &str = include_str!("reference/neuromod_0_7_replay_oracle.json");
@@ -47,68 +47,58 @@ fn canonical_json(network: &SpikingNetwork) -> Value {
     value
 }
 
-fn first_difference(expected: &Value, actual: &Value, path: &str) -> Option<String> {
-    match (expected, actual) {
-        (Value::Object(expected), Value::Object(actual)) => {
-            let keys: BTreeSet<&String> = expected.keys().chain(actual.keys()).collect();
-            for key in keys {
-                let child_path = format!("{path}.{key}");
-                match (expected.get(key), actual.get(key)) {
-                    (Some(expected), Some(actual)) => {
-                        if let Some(diff) = first_difference(expected, actual, &child_path) {
-                            return Some(diff);
-                        }
-                    }
-                    (expected, actual) => {
-                        return Some(format!(
-                            "{child_path}: expected {}, actual {}",
-                            optional_value(expected),
-                            optional_value(actual)
-                        ));
-                    }
-                }
-            }
-            None
-        }
-        (Value::Array(expected), Value::Array(actual)) => {
-            if expected.len() != actual.len() {
-                return Some(format!(
-                    "{path}: expected array length {}, actual {}",
-                    expected.len(),
-                    actual.len()
-                ));
-            }
-            for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
-                if let Some(diff) = first_difference(expected, actual, &format!("{path}[{index}]"))
-                {
-                    return Some(diff);
-                }
-            }
-            None
-        }
-        (Value::Number(expected), Value::Number(actual)) => {
-            let integer_equal = (expected.is_i64() || expected.is_u64())
-                && (actual.is_i64() || actual.is_u64())
-                && expected == actual;
-            if integer_equal {
-                return None;
-            }
-
-            let expected_bits =
-                (expected.as_f64().expect("JSON number converts to f64") as f32).to_bits();
-            let actual_bits =
-                (actual.as_f64().expect("JSON number converts to f64") as f32).to_bits();
-            if expected_bits == actual_bits {
-                None
-            } else {
-                Some(format!(
-                    "{path}: expected {expected} (f32 bits {expected_bits:#010x}), actual {actual} (f32 bits {actual_bits:#010x})"
-                ))
+fn flatten_json(value: &Value, path: String, flattened: &mut BTreeMap<String, Value>) {
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object {
+                flatten_json(child, format!("{path}.{key}"), flattened);
             }
         }
-        _ if expected == actual => None,
-        _ => Some(format!("{path}: expected {expected}, actual {actual}")),
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                flatten_json(child, format!("{path}[{index}]"), flattened);
+            }
+        }
+        Value::Number(number) if number.is_i64() || number.is_u64() => {
+            flattened.insert(path, value.clone());
+        }
+        Value::Number(number) => {
+            let bits = (number.as_f64().expect("JSON number converts to f64") as f32).to_bits();
+            flattened.insert(path, Value::from(bits));
+        }
+        _ => {
+            flattened.insert(path, value.clone());
+        }
     }
+}
+
+fn flattened_json(value: &Value) -> BTreeMap<String, Value> {
+    let mut flattened = BTreeMap::new();
+    flatten_json(value, "$".to_string(), &mut flattened);
+    flattened
+}
+
+fn first_difference(expected: &Value, actual: &Value) -> Option<String> {
+    let expected = flattened_json(expected);
+    let actual = flattened_json(actual);
+    if expected == actual {
+        return None;
+    }
+
+    let keys: BTreeSet<&String> = expected.keys().chain(actual.keys()).collect();
+    for key in keys {
+        let expected_value = expected.get(key);
+        let actual_value = actual.get(key);
+        if expected_value != actual_value {
+            return Some(format!(
+                "{key}: expected {}, actual {}",
+                optional_value(expected_value),
+                optional_value(actual_value)
+            ));
+        }
+    }
+
+    None
 }
 
 fn optional_value(value: Option<&Value>) -> String {
@@ -152,7 +142,7 @@ fn published_0_7_checkpoint_replay_matches_the_published_0_7_oracle() {
     let second = canonical_json(&replay(0xC0FF_EE07));
 
     assert_eq!(first, second, "same-seed caller-owned RNG replay diverged");
-    if let Some(diff) = first_difference(&oracle, &first, "$") {
+    if let Some(diff) = first_difference(&oracle, &first) {
         panic!("first 0.7.0-to-0.8.0 replay divergence at {diff}");
     }
 }

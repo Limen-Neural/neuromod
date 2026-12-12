@@ -401,6 +401,7 @@ pub struct SpikingNetwork {
     /// use the same finite fallback so JSON remains readable.
     #[serde(
         default = "default_inhibition_strength",
+        alias = "lateral_inhibition_strength",
         serialize_with = "serialize_inhibition_strength"
     )]
     pub inhibition_strength: f32,
@@ -2545,7 +2546,16 @@ mod tests {
         restored.reset();
         assert_eq!(restored.inhibition_strength, 0.125);
 
-        json.as_object_mut().unwrap().remove("inhibition_strength");
+        let strength = json
+            .as_object_mut()
+            .unwrap()
+            .remove("inhibition_strength")
+            .unwrap();
+        let mut alternate = json.clone();
+        alternate["lateral_inhibition_strength"] = strength;
+        let restored: SpikingNetwork = serde_json::from_value(alternate).unwrap();
+        assert_eq!(restored.inhibition_strength, 0.125);
+
         let legacy: SpikingNetwork = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.inhibition_strength, 0.05);
     }

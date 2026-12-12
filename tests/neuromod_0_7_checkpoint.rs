@@ -67,6 +67,9 @@ fn flatten_json(value: &Value, path: String, flattened: &mut BTreeMap<String, Va
         Value::Number(number) if number.is_i64() || number.is_u64() => {
             flattened.insert(path, Value::from(format!("int:{number}")));
         }
+        Value::String(text) => {
+            flattened.insert(path, Value::from(format!("str:{text}")));
+        }
         Value::Number(number) => {
             let bits = (number.as_f64().expect("JSON number converts to f64") as f32).to_bits();
             flattened.insert(path, Value::from(format!("f32bits:{bits:#010x}")));
@@ -157,6 +160,7 @@ fn oracle_comparison_detects_container_shape_and_numeric_type_mismatches() {
     let oracle = json!({"bank": [{"weight": 0.5}]});
     let extra_empty_neuron = json!({"bank": [{"weight": 0.5}, {}]});
     let integer_weight = json!({"bank": [{"weight": 1056964608}]});
+    let string_step = json!({"bank": [{"weight": 0.5}], "step": "int:6"});
 
     assert_eq!(
         first_difference(&oracle, &extra_empty_neuron).as_deref(),
@@ -165,6 +169,13 @@ fn oracle_comparison_detects_container_shape_and_numeric_type_mismatches() {
     assert_eq!(
         first_difference(&oracle, &integer_weight).as_deref(),
         Some("$.bank[0].weight: expected \"f32bits:0x3f000000\", actual \"int:1056964608\"")
+    );
+
+    let mut stepped_oracle = oracle.clone();
+    stepped_oracle["step"] = json!(6);
+    assert_eq!(
+        first_difference(&stepped_oracle, &string_step).as_deref(),
+        Some("$.step: expected \"int:6\", actual \"str:int:6\"")
     );
 }
 

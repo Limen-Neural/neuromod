@@ -483,27 +483,23 @@ mod tests {
 
     #[test]
     fn test_from_signals_uses_a_fixed_throughput_half_width() {
-        let unit_profile = SignalProfile::default();
-        let scaled_profile = SignalProfile {
-            throughput_scale: 1000.0,
-            stability_target: 1000.0,
-            ..unit_profile
-        };
+        for (target, throughput, expected_serotonin) in [(1.0, 0.9, 0.8), (1000.0, 900.0, 0.0)] {
+            let profile = SignalProfile {
+                throughput_scale: target,
+                stability_target: target,
+                ..SignalProfile::default()
+            };
+            let mods = NeuroModulators::from_signals(&profile, 0.0, 0.0, throughput, 0.0);
+            assert!((mods.dopamine - 0.9).abs() < 1e-6, "target={target}");
+            assert!(
+                (mods.serotonin - expected_serotonin).abs() < 1e-6,
+                "target={target}"
+            );
 
-        let unit = NeuroModulators::from_signals(&unit_profile, 0.0, 0.0, 0.9, 0.0);
-        let scaled = NeuroModulators::from_signals(&scaled_profile, 0.0, 0.0, 900.0, 0.0);
-        // Decimal inputs and arithmetic are rounded to f32.
-        assert!((unit.dopamine - 0.9).abs() < 1e-6);
-        assert!((scaled.dopamine - 0.9).abs() < 1e-6);
-        assert!((unit.serotonin - 0.8).abs() < 1e-6);
-        assert_eq!(scaled.serotonin, 0.0);
-
-        for profile in [unit_profile, scaled_profile] {
-            for (offset, expected) in [(-0.5, 0.0), (-0.25, 0.5), (0.0, 1.0), (0.5, 0.0)] {
-                let throughput = profile.stability_target + offset;
-                let mods = NeuroModulators::from_signals(&profile, 0.0, 0.0, throughput, 0.0);
-                assert_eq!(mods.serotonin, expected, "throughput={throughput}");
-            }
+            let levels = [-0.5, -0.25, 0.0, 0.5].map(|offset| {
+                NeuroModulators::from_signals(&profile, 0.0, 0.0, target + offset, 0.0).serotonin
+            });
+            assert_eq!(levels, [0.0, 0.5, 1.0, 0.0], "target={target}");
         }
     }
 

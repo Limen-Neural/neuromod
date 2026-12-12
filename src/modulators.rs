@@ -304,13 +304,12 @@ impl NeuroModulators {
     ///   profiles upstream if either can be `NaN`.
     /// - `thermal_signal` at or below `thermal_threshold` contributes no stress;
     ///   stress saturates at `2 * thermal_threshold`.
-    /// - **Serotonin is the one channel that is not scale-normalized.** The
-    ///   deviation from `stability_target` is measured in raw throughput units
-    ///   with a fixed half-width of `0.5`, so a profile whose throughput unit is
-    ///   much larger or smaller than `1.0` pins serotonin to `0.0`. Keep
-    ///   `stability_target` and `throughput_scale` in the same range, or feed a
-    ///   pre-normalized throughput channel. This is preserved behavior, not a
-    ///   recommendation.
+    /// - **Serotonin has a fixed half-width of `0.5` in the supplied throughput
+    ///   units.** To express a desired half-width in raw units, divide the
+    ///   throughput signal, `stability_target`, and `throughput_scale` by the
+    ///   same positive reference, equal to twice that half-width. This maps
+    ///   the half-width to `0.5` and preserves the dopamine ratio, subject to
+    ///   floating-point rounding and the divisor guard above.
     ///
     /// ```rust
     /// use neuromod::{NeuroModulators, SignalProfile};
@@ -321,6 +320,24 @@ impl NeuroModulators {
     /// assert_eq!(mods.serotonin, 1.0); // exactly on the stability target
     /// assert!((mods.acetylcholine - 0.6).abs() < 1e-6);
     /// assert!((mods.norepinephrine - 0.5).abs() < 1e-6); // thermal 0.75 vs threshold 0.5
+    /// ```
+    ///
+    /// Normalize a throughput of `900 items/s` for a target of `1000 items/s`,
+    /// a dopamine scale of `1250 items/s`, and a stability half-width of
+    /// `500 items/s`.
+    ///
+    /// ```rust
+    /// use neuromod::{NeuroModulators, SignalProfile};
+    ///
+    /// let reference = 1000.0;
+    /// let profile = SignalProfile {
+    ///     stability_target: 1000.0 / reference,
+    ///     throughput_scale: 1250.0 / reference,
+    ///     ..SignalProfile::default()
+    /// };
+    /// let mods = NeuroModulators::from_signals(&profile, 0.75, 0.4, 900.0 / reference, 0.6);
+    /// assert!((mods.serotonin - 0.8).abs() < 1e-6);
+    /// assert!((mods.dopamine - 0.72).abs() < 1e-6);
     /// ```
     pub fn from_signals(
         profile: &SignalProfile,
@@ -462,6 +479,28 @@ mod tests {
         assert!(mods.dopamine > 0.0);
         assert!(mods.acetylcholine > 0.0);
         assert!(mods.serotonin >= 0.0);
+    }
+
+    #[test]
+    fn test_from_signals_uses_a_fixed_throughput_half_width() {
+        for (target, throughput, expected_serotonin) in [(1.0, 0.9, 0.8), (1000.0, 900.0, 0.0)] {
+            let profile = SignalProfile {
+                throughput_scale: target,
+                stability_target: target,
+                ..SignalProfile::default()
+            };
+            let mods = NeuroModulators::from_signals(&profile, 0.0, 0.0, throughput, 0.0);
+            assert!((mods.dopamine - 0.9).abs() < 1e-6, "target={target}");
+            assert!(
+                (mods.serotonin - expected_serotonin).abs() < 1e-6,
+                "target={target}"
+            );
+
+            let levels = [-0.5, -0.25, 0.0, 0.5].map(|offset| {
+                NeuroModulators::from_signals(&profile, 0.0, 0.0, target + offset, 0.0).serotonin
+            });
+            assert_eq!(levels, [0.0, 0.5, 1.0, 0.0], "target={target}");
+        }
     }
 
     /// The legacy literal documented on `hardware_calibrated` as the migration

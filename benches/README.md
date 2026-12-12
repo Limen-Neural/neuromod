@@ -42,7 +42,7 @@ cargo bench -- --baseline main
 
 ### 1. Neuron Benchmarks (`neuron_bench.rs`)
 
-These benchmarks measure the cost of a single neuron step:
+These benchmarks time individual neuron operations and sparse GIF layer steps:
 
 - `lif_integrate` - LIF neuron integration step
 - `lif_check_fire/firing` - LIF neuron spike detection (with firing precondition restored per sample)
@@ -78,7 +78,7 @@ These benchmarks measure the cost of synaptic plasticity updates:
 
 ### 3. Memory Benchmarks (`memory_bench.rs`)
 
-These benchmarks measure type sizes and the cost of allocations:
+These benchmarks time construction and allocation; they do not report sizes in bytes:
 
 - `*_neuron_size`, `spiking_network_size`, `neuromodulators_size` - time a construct-then-`size_of_val` call; at this scale the reported nanoseconds/picoseconds reflect construction and call overhead, not the struct's byte size. See [Measured Baseline](#measured-baseline) below for the actual `size_of::<T>()` byte counts, taken separately.
 - `network_allocation` - Network initialization time
@@ -87,7 +87,7 @@ These benchmarks measure type sizes and the cost of allocations:
 
 ### 4. Modulation Benchmarks (`modulation_bench.rs`)
 
-These benchmarks measure how reward modulation affects network performance:
+These benchmarks time network steps under different modulator levels and individual modulator operations:
 
 - `network_step_baseline` - Network step without modulators
 - `network_step_with_dopamine` - Network step with high dopamine (reward)

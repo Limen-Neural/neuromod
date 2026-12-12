@@ -1058,10 +1058,7 @@ impl SpikingNetwork {
                 .sum();
             if total > 1e-6 {
                 let scale = WEIGHT_BUDGET / total;
-                for w in &mut neuron.weights {
-                    if *w == 0.0 {
-                        continue;
-                    }
+                for w in neuron.weights.iter_mut().filter(|w| **w != 0.0) {
                     *w = (mode.effective_weight(*w) * scale).clamp(w_min, w_max);
                 }
             }
@@ -1095,91 +1092,30 @@ impl SpikingNetwork {
     /// Re-applying the kernel every step from stale `last_spike_time` values
     /// would inflate one spike pair into sustained learning.
     fn apply_stdp(&mut self, dopamine_lr: f32) {
-        let now = self.global_step;
-        let config = self.stdp_config;
-        let mode = self.stimulus_mode;
-        let (w_min, w_max) = config.weight_bounds();
-        let reward_lr = config.effective_reward_lr();
-        let decay_tau = config.effective_tau_eligibility();
-        // Filled on the first nonzero trace that shares `decay_tau`. A blank
-        // or quiet step used to skip `exp` entirely; computing it up front
-        // would put that cost back on every step.
-        let mut decay_factor = None;
+        let bounds = self.stdp_config.weight_bounds();
+        let reward_lr = self.stdp_config.effective_reward_lr();
         let rewarding = dopamine_lr >= 1e-6;
-        let input_times = &self.input_spike_times;
+        let decay_tau = self.stdp_config.effective_tau_eligibility();
+        // Share one lazy exponential across matching traces for the whole step.
+        let mut decay_factor = None;
 
         for neuron in &mut self.neurons {
-            // Pre-0.6 deserialized state carries no traces, and a caller may have
-            // resized `weights` by hand; keep the two vectors index-compatible.
-            if neuron.eligibility.len() != neuron.weights.len() {
-                neuron
-                    .eligibility
-                    .resize(neuron.weights.len(), EligibilityTrace::new(decay_tau));
-            }
+            // Older checkpoints lack traces and callers can resize weights by hand.
+            neuron
+                .eligibility
+                .resize(neuron.weights.len(), EligibilityTrace::new(decay_tau));
 
-            let post_time = neuron.last_spike_time;
-
-            for (ch, &pre_time) in input_times.iter().enumerate().take(neuron.weights.len()) {
-                let trace = &mut neuron.eligibility[ch];
-
-                // A non-finite trace carries no credit, and paying it out would
-                // poison the weight — `clamp` preserves NaN, and the L1 pass then
-                // skips this neuron forever because a NaN total is never
-                // `> 1e-6`. Clear it so the synapse can learn again. `value` is
-                // public and deserializable, so this is reachable without ever
-                // going through `accumulate`.
-                if !trace.value.is_finite() {
-                    trace.reset();
-                } else if trace.value != 0.0 {
-                    // Uniform traces share one exp per step. Leave untouched
-                    // traces alone and retain per-trace tau overrides.
-                    trace.decay_with_cached_factor(decay_tau, &mut decay_factor);
-                }
-
-                if pre_time >= 0
-                    && post_time >= 0
-                    && (post_time == now || (pre_time == now && post_time < pre_time))
-                {
-                    // Engine-stamped times are `1..=i64::MAX` (or a planted
-                    // non-negative value). Widen to `i128` so a deserialized
-                    // pair at the i64 extremes cannot overflow independently
-                    // of the counter increment.
-                    trace.accumulate((i128::from(post_time) - i128::from(pre_time)) as f32);
-                }
-
+            let synapses = neuron.weights.iter_mut().zip(&mut neuron.eligibility);
+            for (ch, (weight, trace)) in synapses.enumerate() {
+                decay_trace(trace, decay_tau, &mut decay_factor);
+                // Synapses beyond the input bank only decay, even under reward.
+                let Some(&pre_time) = self.input_spike_times.get(ch) else {
+                    continue;
+                };
+                accumulate_spike_pair(trace, pre_time, neuron.last_spike_time, self.global_step);
                 if rewarding && trace.value != 0.0 {
                     let dw = reward_lr * dopamine_lr * trace.value;
-                    let w = mode.effective_weight(neuron.weights[ch]);
-                    // The bounds must never move a weight on their own. Writing
-                    // unconditionally lets them do exactly that on a synapse
-                    // left at exactly zero -- unconnected, the state the L1 pass
-                    // below is careful to preserve -- in two ways:
-                    //
-                    // - `reward_lr = 0.0` disables conversion, yet a `dw` of
-                    //   zero still clamps the synapse up to a positive `w_min`.
-                    // - Depression (`dw < 0`) has nothing to take away, and its
-                    //   negative result clamps up to `w_min` too, connecting a
-                    //   synapse by weakening it.
-                    //
-                    // Potentiation is the one update that may bring a synapse
-                    // online, and it still lands on the floor where `w_min`
-                    // binds. Everywhere else the L1 pass re-clamps each step.
-                    if dw > 0.0 || (dw < 0.0 && w != 0.0) {
-                        neuron.weights[ch] = (w + dw).clamp(w_min, w_max);
-                    }
-                }
-            }
-
-            // A caller can hand a neuron more weights than the network has
-            // channels. Those synapses have no input that could spike, so they
-            // only ever decay — but the loop above stops at the last channel,
-            // which would leave a planted or deserialized trace frozen there
-            // forever. Empty in the usual case, where the two lengths agree.
-            for trace in neuron.eligibility.iter_mut().skip(input_times.len()) {
-                if !trace.value.is_finite() {
-                    trace.reset();
-                } else if trace.value != 0.0 {
-                    trace.decay_with_cached_factor(decay_tau, &mut decay_factor);
+                    apply_weight_delta(weight, dw, self.stimulus_mode, bounds);
                 }
             }
         }
@@ -1227,6 +1163,35 @@ impl SpikingNetwork {
         }
 
         self.modulators = NeuroModulators::default();
+    }
+}
+
+fn decay_trace(trace: &mut EligibilityTrace, tau: f32, factor: &mut Option<f32>) {
+    // A non-finite checkpoint value would poison the weight and its L1 total.
+    if !trace.value.is_finite() {
+        trace.reset();
+    } else if trace.value != 0.0 {
+        trace.decay_with_cached_factor(tau, factor);
+    }
+}
+
+fn accumulate_spike_pair(trace: &mut EligibilityTrace, pre: i64, post: i64, now: i64) {
+    if pre < 0 || post < 0 {
+        return;
+    }
+    let pre_after_post = pre == now && post < pre;
+    if post == now || pre_after_post {
+        // Subtract as integers before rounding so adjacent ticks near i64::MAX stay distinct.
+        trace.accumulate((i128::from(post) - i128::from(pre)) as f32);
+    }
+}
+
+fn apply_weight_delta(weight: &mut f32, dw: f32, mode: StimulusMode, (min, max): (f32, f32)) {
+    let w = mode.effective_weight(*weight);
+    // Only potentiation may connect a zero weight, even with a positive floor.
+    let depress_connected = dw < 0.0 && w != 0.0;
+    if dw > 0.0 || depress_connected {
+        *weight = (w + dw).clamp(min, max);
     }
 }
 
@@ -2218,6 +2183,31 @@ mod tests {
             orphan > 0.0 && orphan < 0.5,
             "a trace past the last channel should decay toward zero, got {orphan}"
         );
+    }
+
+    #[test]
+    fn reward_only_converts_traces_with_an_input_channel() {
+        let mut network = SpikingNetwork::with_dimensions(1, 0, 1);
+        network.stdp_config.renormalize_weights = false;
+        // Cancel the 0.5 dopamine multiplier so the update equals the decayed trace.
+        network.stdp_config.reward_lr = 2.0;
+        network.neurons[0].weights = vec![0.5, 0.5];
+        let mut trace = EligibilityTrace {
+            value: 0.5,
+            ..Default::default()
+        };
+        network.neurons[0].eligibility = vec![trace; 2];
+        let reward = NeuroModulators {
+            dopamine: 1.0,
+            ..Default::default()
+        };
+
+        network.step(&[0.0], &reward).unwrap();
+
+        let neuron = &network.neurons[0];
+        trace.decay();
+        assert_eq!(neuron.eligibility, [trace; 2]);
+        assert_eq!(neuron.weights, [0.5 + trace.value, 0.5]);
     }
 
     #[test]

@@ -431,6 +431,20 @@ Self-describing checkpoints without these fields load with both values set to
 zero. Re-encode positional binary checkpoints (such as bincode/postcard) as
 with the other 0.8 fields.
 
+### 0.8 — optional signed LIF stimulus
+
+Set `network.stimulus_mode = StimulusMode::Signed` to let a negative
+channel subtract from the LIF membrane. It negates that channel's drive
+including surprise, treats weights as connection magnitudes for integration
+and plasticity, and floors the membrane at zero after evaluating whether the
+neuron fires. The floor cannot trigger a spike. Prediction and input-spike
+encoding still use stimulus magnitude. `StimulusMode::Magnitude` remains the default.
+
+Exhaustive `SpikingNetwork` literals need the new `stimulus_mode` field or
+`..SpikingNetwork::default()`. Self-describing checkpoints without it load
+in magnitude mode; re-encode positional binary checkpoints as with the
+other 0.8 fields.
+
 ### 0.8 — configurable lateral inhibition
 
 `SpikingNetwork::inhibition_strength` defaults to the old `0.05`

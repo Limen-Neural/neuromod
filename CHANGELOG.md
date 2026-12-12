@@ -77,6 +77,17 @@ All notable changes to this project are documented in this file.
   or `..SpikingNetwork::default()`. Re-encode older positional binary
   checkpoints, as described in the README migration notes.
 
+- **Configurable lateral inhibition in the LIF bank**
+  ([#206](https://github.com/Limen-Neural/neuromod/issues/206)).
+  Set `SpikingNetwork::inhibition_strength` to zero to bypass
+  inhibition or to a positive finite amount to subtract once from each
+  non-firing neuron's membrane on any LIF spike. Both new networks and old
+  self-describing checkpoints default to the previous `0.05`. Checkpoint
+  writes and stepping use `0.05` for negative or non-finite strengths;
+  explicit zero remains off. Exhaustive
+  `SpikingNetwork` literals need the new field or `..SpikingNetwork::default()`;
+  re-encode older positional binary checkpoints (bincode/postcard).
+
 ## [0.7.0] - 2026-09-27
 
 ### Added

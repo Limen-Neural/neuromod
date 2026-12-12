@@ -1,0 +1,146 @@
+{
+  "neurons": [
+    {
+      "membrane_potential": 0.0,
+      "decay_rate": 0.15,
+      "threshold": 0.05,
+      "base_threshold": 0.02,
+      "last_spike": true,
+      "weights": [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "last_spike_time": 6,
+      "eligibility": [
+        {
+          "value": 0.05616971,
+          "tau": 50.0
+        },
+        {
+          "value": 0.0,
+          "tau": 50.0
+        },
+        {
+          "value": 0.056619357,
+          "tau": 50.0
+        },
+        {
+          "value": 0.0,
+          "tau": 50.0
+        }
+      ]
+    },
+    {
+      "membrane_potential": 0.0,
+      "decay_rate": 0.15,
+      "threshold": 0.05,
+      "base_threshold": 0.02,
+      "last_spike": true,
+      "weights": [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "last_spike_time": 6,
+      "eligibility": [
+        {
+          "value": 0.05616971,
+          "tau": 50.0
+        },
+        {
+          "value": 0.0,
+          "tau": 50.0
+        },
+        {
+          "value": 0.056619357,
+          "tau": 50.0
+        },
+        {
+          "value": 0.0,
+          "tau": 50.0
+        }
+      ]
+    },
+    {
+      "membrane_potential": 0.0,
+      "decay_rate": 0.15,
+      "threshold": 0.05,
+      "base_threshold": 0.02,
+      "last_spike": true,
+      "weights": [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "last_spike_time": 6,
+      "eligibility": [
+        {
+          "value": 0.05616971,
+          "tau": 50.0
+        },
+        {
+          "value": 0.0,
+          "tau": 50.0
+        },
+        {
+          "value": 0.056619357,
+          "tau": 50.0
+        },
+        {
+          "value": 0.0,
+          "tau": 50.0
+        }
+      ]
+    }
+  ],
+  "iz_neurons": [
+    {
+      "v": -71.33658,
+      "u": -13.122121,
+      "last_spike_time": -1,
+      "a": 0.02,
+      "b": 0.2,
+      "c": -65.0,
+      "d": 8.0
+    },
+    {
+      "v": -71.33658,
+      "u": -13.122121,
+      "last_spike_time": -1,
+      "a": 0.02,
+      "b": 0.2,
+      "c": -65.0,
+      "d": 8.0
+    }
+  ],
+  "modulators": {
+    "dopamine": 0.0,
+    "serotonin": 0.0,
+    "acetylcholine": 0.0,
+    "norepinephrine": 0.0
+  },
+  "global_step": 6,
+  "num_channels": 4,
+  "input_spike_times": [
+    6,
+    -1,
+    5,
+    -1
+  ],
+  "predictive_state": [
+    0.38258398,
+    0.0,
+    0.29660898,
+    0.0
+  ],
+  "stdp_config": {
+    "tau_eligibility": 50.0,
+    "reward_lr": 0.05,
+    "w_min": 0.0,
+    "w_max": 2.0
+  }
+}

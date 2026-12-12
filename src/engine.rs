@@ -269,6 +269,10 @@ fn validate_step_inputs(
         }
     }
 
+    validate_modulators(modulators)
+}
+
+fn validate_modulators(modulators: &NeuroModulators) -> Result<(), StepError> {
     for (field, value) in [
         (ModulatorField::Dopamine, modulators.dopamine),
         (ModulatorField::Serotonin, modulators.serotonin),
@@ -414,6 +418,11 @@ pub struct SpikingNetwork {
 enum StepMode {
     Normal,
     Frozen,
+}
+
+struct StepContext<'a> {
+    modulators: &'a NeuroModulators,
+    mode: StepMode,
 }
 
 struct FrozenSnapshot {
@@ -761,7 +770,11 @@ impl SpikingNetwork {
         modulators: &NeuroModulators,
         rng: &mut R,
     ) -> Result<Vec<usize>, StepError> {
-        self.step_with_rng_mode(stimuli, modulators, rng, StepMode::Normal)
+        let step = StepContext {
+            modulators,
+            mode: StepMode::Normal,
+        };
+        self.step_channels(stimuli, rng, step)
     }
 
     /// Advance one held-out evaluation step using a caller-owned RNG.
@@ -782,7 +795,11 @@ impl SpikingNetwork {
         modulators: &NeuroModulators,
         rng: &mut R,
     ) -> Result<Vec<usize>, StepError> {
-        self.step_with_rng_mode(stimuli, modulators, rng, StepMode::Frozen)
+        let step = StepContext {
+            modulators,
+            mode: StepMode::Frozen,
+        };
+        self.step_channels(stimuli, rng, step)
     }
 
     /// Drive each LIF neuron with its own finite signed current for one normal step.
@@ -801,7 +818,11 @@ impl SpikingNetwork {
         modulators: &NeuroModulators,
     ) -> Result<Vec<usize>, StepError> {
         validate_step_inputs(currents, self.neurons.len(), modulators)?;
-        self.step_with_lif_drive(modulators, StepMode::Normal, StimulusMode::Signed, |net| {
+        let step = StepContext {
+            modulators,
+            mode: StepMode::Normal,
+        };
+        self.step_with_lif_drive(step, StimulusMode::Signed, |net| {
             for prediction in &mut net.predictive_state {
                 *prediction *= 1.0 - PRED_ALPHA;
             }
@@ -811,16 +832,15 @@ impl SpikingNetwork {
         })
     }
 
-    fn step_with_rng_mode<R: Rng + ?Sized>(
+    fn step_channels<R: Rng + ?Sized>(
         &mut self,
         stimuli: &[f32],
-        modulators: &NeuroModulators,
         rng: &mut R,
-        mode: StepMode,
+        step: StepContext<'_>,
     ) -> Result<Vec<usize>, StepError> {
-        validate_step_inputs(stimuli, self.num_channels, modulators)?;
-        self.step_with_lif_drive(modulators, mode, self.stimulus_mode, |net| {
-            let stress_multiplier = (1.0 - modulators.norepinephrine).max(0.1);
+        validate_step_inputs(stimuli, self.num_channels, step.modulators)?;
+        self.step_with_lif_drive(step, self.stimulus_mode, |net| {
+            let stress_multiplier = (1.0 - net.modulators.norepinephrine).max(0.1);
             let drive = net.update_predictive_drive(stimuli);
             net.encode_input_spikes(stimuli, rng);
             net.integrate_lif_bank(&drive, stress_multiplier);
@@ -865,12 +885,12 @@ impl SpikingNetwork {
 
     fn step_with_lif_drive(
         &mut self,
-        modulators: &NeuroModulators,
-        mode: StepMode,
+        step: StepContext<'_>,
         firing_mode: StimulusMode,
         drive_lif: impl FnOnce(&mut Self),
     ) -> Result<Vec<usize>, StepError> {
         let next_step = self.checked_next_step()?;
+        let StepContext { modulators, mode } = step;
         let frozen = match mode {
             StepMode::Normal => None,
             StepMode::Frozen => Some(FrozenSnapshot::capture(self)),
@@ -982,15 +1002,20 @@ impl SpikingNetwork {
             }
         }
 
-        let strength = effective_inhibition_strength(self.inhibition_strength);
-        if !spike_ids.is_empty() && strength > 0.0 {
-            for neuron in &mut self.neurons {
-                if !neuron.last_spike {
-                    neuron.membrane_potential = (neuron.membrane_potential - strength).max(0.0);
-                }
-            }
+        if !spike_ids.is_empty() {
+            self.inhibit_non_firing_neurons();
         }
         spike_ids
+    }
+
+    fn inhibit_non_firing_neurons(&mut self) {
+        let strength = effective_inhibition_strength(self.inhibition_strength);
+        if strength == 0.0 {
+            return;
+        }
+        for neuron in self.neurons.iter_mut().filter(|n| !n.last_spike) {
+            neuron.membrane_potential = (neuron.membrane_potential - strength).max(0.0);
+        }
     }
 
     #[inline]
@@ -3761,10 +3786,7 @@ mod tests {
         mix_u64(h, u64::from(x.to_bits()))
     }
 
-    /// Hash LIF spike ids plus the RNG-visible / learned state after a run.
-    fn network_trace_hash(network: &SpikingNetwork, spikes: &[Vec<usize>]) -> u64 {
-        let mut h = 0xC0FF_EE01_u64;
-        h = mix_u64(h, network.global_step as u64);
+    fn hash_spike_ids(mut h: u64, spikes: &[Vec<usize>]) -> u64 {
         for ids in spikes {
             h = mix_u64(h, ids.len() as u64);
             for &i in ids {
@@ -3772,6 +3794,14 @@ mod tests {
             }
             h = mix_u64(h, 0xFF);
         }
+        h
+    }
+
+    /// Hash LIF spike ids plus the RNG-visible / learned state after a run.
+    fn network_trace_hash(network: &SpikingNetwork, spikes: &[Vec<usize>]) -> u64 {
+        let mut h = 0xC0FF_EE01_u64;
+        h = mix_u64(h, network.global_step as u64);
+        h = hash_spike_ids(h, spikes);
         for &t in &network.input_spike_times {
             h = mix_u64(h, t as u64);
         }

@@ -431,6 +431,33 @@ Self-describing checkpoints without these fields load with both values set to
 zero. Re-encode positional binary checkpoints (such as bincode/postcard) as
 with the other 0.8 fields.
 
+### 0.8 — optional signed LIF stimulus
+
+Set `network.stimulus_mode = StimulusMode::Signed` to let a negative
+channel subtract from the LIF membrane. It negates that channel's drive
+including surprise, treats weights as connection magnitudes for integration
+and plasticity, and floors the membrane at zero after evaluating whether the
+neuron fires. The floor cannot trigger a spike. Prediction and input-spike
+encoding still use stimulus magnitude. `StimulusMode::Magnitude` remains the default.
+
+Exhaustive `SpikingNetwork` literals need the new `stimulus_mode` field or
+`..SpikingNetwork::default()`. Self-describing checkpoints without it load
+in magnitude mode; re-encode positional binary checkpoints as with the
+other 0.8 fields.
+
+### 0.8 — configurable lateral inhibition
+
+`SpikingNetwork::inhibition_strength` defaults to the old `0.05`
+global subtraction. Set it to `0.0` to skip lateral inhibition, or use a
+positive finite strength to subtract that amount once from each non-firing
+LIF neuron whenever at least one LIF neuron spikes, flooring each affected
+membrane at zero. Negative and non-finite values fall back to `0.05` for both stepping
+and checkpoint writes. Explicit zero remains off.
+
+Exhaustive `SpikingNetwork` literals need the new field or
+`..SpikingNetwork::default()`. Old self-describing checkpoints default to
+`0.05`; re-encode positional binary checkpoints as with the other 0.8 fields.
+
 ### 0.7 — finite sparse GIF construction and stepping
 
 `GifLayerError` gains four variants: `NonFiniteParam { field, class }`,
@@ -789,8 +816,12 @@ channel-vector validation and live `SparseGifHiddenLayer` numeric checks, or
    version = version_match.group(1)
    escaped = re.escape(version)
 
-   # The registry demo and the installation examples use published versions.
-   registry_example_pins = {"0.5", "0.7.0"}
+   # Only the installation section can use the prior release during development.
+   registry_example_pins = {"0.5"}
+   if version == "0.8.0" and "### Unreleased 0.8.0 checkout" in readme:
+       start = readme.index("### Published crate (crates.io)")
+       end = readme.index("### Unreleased 0.8.0 checkout", start)
+       readme = readme[:start] + readme[start:end].replace('"0.7.0"', '"0.8.0"') + readme[end:]
    pins = set(
        re.findall(
            r'neuromod\s*=\s*(?:\{\s*version\s*=\s*)?"([^"]+)"', readme

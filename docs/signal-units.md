@@ -85,14 +85,45 @@ Validate signals *and* profiles upstream if either can be `NaN`.
 Both are preserved behavior, documented rather than changed — tightening either
 would move existing callers' trajectories.
 
-## Known wart: serotonin is not scale-normalized
+## Serotonin stability half-width
 
-Serotonin measures the deviation from `stability_target` in **raw throughput
-units**, with a fixed half-width of `0.5` — it is the only term that does not
-divide by a profile scale. A profile whose throughput unit is far from `1.0`
-therefore pins serotonin at `0.0` for virtually every input.
+Serotonin measures the deviation from `stability_target` in the supplied
+throughput units. It peaks at `1.0` at the target and falls linearly to `0.0`
+at a deviation of `0.5` in either direction. Converting the signal, target, and
+dopamine scale to another unit preserves the dopamine ratio while leaving the
+numeric serotonin half-width at `0.5`.
 
-The deprecated `SignalProfile::hardware_calibrated()` is exactly that case:
+| Throughput | Target and scale | Dopamine (approx.) | Serotonin (approx.) |
+|---|---|---|---|
+| `0.9 kitems/s` | `1.0 kitems/s` | `0.9` | `0.8` |
+| `900 items/s` | `1000 items/s` | `0.9` | `0.0` |
+| `0.9` (unitless) | `1.0` (unitless) | `0.9` | `0.8` |
+
+The last row divides the signal, target, and scale by `1000 items/s`.
+
+### Normalizing throughput at the call site
+
+Choose a finite, positive reference equal to twice the desired half-width in
+raw throughput units. Divide the signal, `stability_target`, and
+`throughput_scale` by that same reference before calling `from_signals`.
+Use the quotient directly, since clipping the signal first can hide deviations
+above the target. Leave thermal, power, and timing in their respective units.
+
+Choose a reference that keeps the quotients finite and representable as
+`f32`. Preserving dopamine also requires the magnitude of both the original
+and normalized `throughput_scale` to exceed `f32::EPSILON`. Changing a
+previously raw caller to use this conversion can intentionally change its
+serotonin levels.
+
+[spike-viz's fixture recorder](https://github.com/rmems/spike-viz/blob/f25fbb57001bdb8abe6738c69f4260ad9d4de6c7/scripts/trace-fixtures/src/bin/neuromod.rs#L34-L52)
+already constructs throughput as the dimensionless fraction `tick / 16.0`.
+It uses `SignalProfile::default()`, so the scale and target are both `1.0`
+in the same units, and records the returned serotonin directly. That path
+already expresses the half-width in normalized units.
+
+### Deprecated hardware profile
+
+In the deprecated `SignalProfile::hardware_calibrated()`,
 `throughput_scale` is `0.0105` while `stability_target` is `1.05`, two orders of
 magnitude apart, so the two throughput-derived channels are never informative at
 the same time.
@@ -111,11 +142,6 @@ only within `0.5` of `1.05`. Across the range where dopamine still varies,
 serotonin is pinned at `0.0`; across the range where serotonin varies, dopamine
 is already pinned at `1.0`.
 
-Keep `stability_target` and `throughput_scale` in the same range, or feed a
-pre-normalized throughput channel. The behavior is documented rather than
-changed: fixing it silently would move every existing caller's serotonin
-trajectory.
-
 ## Choosing a profile
 
 ### Pre-normalized signals — `SignalProfile::default()`
@@ -131,8 +157,8 @@ derived:
 - `serotonin` is `clamp(1 - 2 * |throughput - 1.0|)` — distance from the
   `stability_target` of `1.0`, so a throughput of `0.5` gives `0.0`, not `0.5`.
 
-This is still the recommended starting point: with `stability_target` and
-`throughput_scale` both `1.0`, it keeps the serotonin wart above out of play.
+Use this starting point when both the stability target and dopamine scale
+are `1.0` in the normalized throughput units.
 
 ```rust
 use neuromod::{NeuroModulators, SignalProfile};

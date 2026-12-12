@@ -19,6 +19,7 @@ exclude = [
     "azure-templates/",
     ".deepsource.toml",
     ".codacy.yml",
+    ".qlty/",
     ".markdownlint.json",
     "codecov.yml",
     "AGENTS.md",

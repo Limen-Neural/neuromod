@@ -818,9 +818,11 @@ channel-vector validation and live `SparseGifHiddenLayer` numeric checks, or
 
    # Only the installation section can use the prior release during development.
    registry_example_pins = {"0.5"}
-   if version == "0.8.0" and "### Unreleased 0.8.0 checkout" in readme:
-       start = readme.index("### Published crate (crates.io)")
-       end = readme.index("### Unreleased 0.8.0 checkout", start)
+   checkout = re.search(r"^### Unreleased 0[.]8[.]0 checkout$", readme, re.M)
+   if version == "0.8.0" and checkout:
+       published = re.search(r"^### Published crate [(]crates[.]io[)]$", readme, re.M)
+       require(published and published.end() < checkout.start(), "missing published crate section")
+       start, end = published.end(), checkout.start()
        readme = readme[:start] + readme[start:end].replace('"0.7.0"', '"0.8.0"') + readme[end:]
    pins = set(
        re.findall(

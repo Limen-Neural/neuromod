@@ -816,8 +816,14 @@ channel-vector validation and live `SparseGifHiddenLayer` numeric checks, or
    version = version_match.group(1)
    escaped = re.escape(version)
 
-   # The registry demo and the installation examples use published versions.
-   registry_example_pins = {"0.5", "0.7.0"}
+   # Only the installation section can use the prior release during development.
+   registry_example_pins = {"0.5"}
+   checkout = re.search(r"^### Unreleased 0[.]8[.]0 checkout$", readme, re.M)
+   if version == "0.8.0" and checkout:
+       published = re.search(r"^### Published crate [(]crates[.]io[)]$", readme, re.M)
+       require(published and published.end() < checkout.start(), "missing published crate section")
+       start, end = published.end(), checkout.start()
+       readme = readme[:start] + readme[start:end].replace('"0.7.0"', '"0.8.0"') + readme[end:]
    pins = set(
        re.findall(
            r'neuromod\s*=\s*(?:\{\s*version\s*=\s*)?"([^"]+)"', readme

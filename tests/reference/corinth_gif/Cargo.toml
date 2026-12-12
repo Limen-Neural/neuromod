@@ -34,4 +34,6 @@ name = "corinth-gif-parity-gen"
 path = "src/main.rs"
 
 [dependencies]
-serde_json = "1.0"
+# Match neuromod's patched RawValue floor so filesystem-wide scanners do not
+# resolve this isolated fixture generator to an advisory-affected serde_json.
+serde_json = "1.0.157"

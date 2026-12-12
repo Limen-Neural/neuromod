@@ -75,8 +75,9 @@ criterion = "0.8.2"
 # Thread-local allocation measurements for the engine's hot-path regression gate.
 allocation-counter = "0.8.1"
 # Backward-compatibility tests deserialize pre-0.6 checkpoints that predate the
-# `eligibility` / `stdp_config` fields. Already in the tree via criterion.
-serde_json = "1.0"
+# `eligibility` / `stdp_config` fields. Pin the patched floor for the RawValue
+# advisories; already in the tree via criterion.
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 
 [[bench]]
 name = "neuron_bench"

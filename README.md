@@ -863,17 +863,13 @@ channel-vector validation and live `SparseGifHiddenLayer` numeric checks, or
 2. Create the GitHub Actions environment `crates-io` and configure crates.io
    Trusted Publishing for GitHub owner `Limen-Neural`, repository `neuromod`,
    workflow filename `publish.yml` (the filename alone), and the matching environment.
-   Limit deployments to tags matching `v*` in the environment's deployment policy.
-   Keep the matching [release-tag ruleset](https://github.com/Limen-Neural/neuromod/rules/29512785)
-   active so only the designated releaser can create, update, or delete release tags.
    The workflow uses `rust-lang/crates-io-auth-action` and requires no long-lived registry token.
-3. Obtain separate explicit authorization before creating a release tag. Push the `vX.Y.Z`
-   tag only after the matching changelog date and clean exact-SHA release gates are complete.
+3. Push the `vX.Y.Z` tag after the matching changelog date and clean exact-SHA release gates are complete.
    The workflow requires the tag's commit to be on `main` with successful CI and rejects tags
    that are not stable `vX.Y.Z` versions matching Cargo.toml. It packages and runs
    `cargo publish --dry-run` in a job without OIDC permission, then publishes the verified
    source with a temporary token in a separate job without running project build scripts.
-4. After the authorized tag and publication, verify the registry version and archive metadata
+4. After the tag and publication, verify the registry version and archive metadata
    directly before describing that version as published.
 
 ## Development

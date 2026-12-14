@@ -40,6 +40,10 @@
 //! - **Standalone** types (`LapicqueNeuron`, `GifNeuron`, `FitzHughNagumoNeuron`,
 //!   `HodgkinHuxleyNeuron`, …) are usable on their own; they are not alternate
 //!   engine banks.
+//! - Sparse firing: [direct currents](SpikingNetwork::step_with_neuron_currents)
+//!   drive individual LIF neurons. Channel input supports [signed drive](StimulusMode::Signed).
+//!   Configure [inhibition](SpikingNetwork::inhibition_strength) across the bank and
+//!   [refractory steps](LifNeuron::refractory_steps) per neuron.
 //! - Plasticity: `SpikingNetwork` learns through `EligibilityTrace` / `RmStdpConfig`.
 //!   Each step decays and accumulates one trace per synapse regardless of dopamine;
 //!   dopamine gates only the trace → weight conversion, so reward can arrive after

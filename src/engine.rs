@@ -812,6 +812,19 @@ impl SpikingNetwork {
     /// Channel inputs are silent on this step: their predictions decay toward
     /// zero and their spike timestamps are preserved. Length and non-finite
     /// stimulus errors refer to the neuron current slice.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use neuromod::{NeuroModulators, SpikingNetwork};
+    ///
+    /// let mut network = SpikingNetwork::with_dimensions(2, 0, 1);
+    /// network.inhibition_strength = 0.0;
+    /// network.neurons[0].refractory_steps = 1;
+    /// let mods = NeuroModulators::default();
+    /// assert_eq!(network.step_with_neuron_currents(&[1.0, 0.0], &mods).unwrap(), [0]);
+    /// assert_eq!(network.step_with_neuron_currents(&[1.0, 1.0], &mods).unwrap(), [1]);
+    /// ```
     pub fn step_with_neuron_currents(
         &mut self,
         currents: &[f32],

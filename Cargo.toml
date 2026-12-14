@@ -6,39 +6,23 @@ rust-version = "1.88.0"
 license = "MIT OR Apache-2.0"
 authors = ["Raul Cardenas Montoya <montoyaraul34@gmail.com>"]
 description = "Biologically inspired SNN primitives in Rust: LIF/Izhikevich SpikingNetwork, neuromodulators, STDP building blocks, and standalone neuron models."
-exclude = [
-    ".gitignore",
-    ".gitattributes",
-    "docs/",
-    ".cubic/",
-    ".codescene/",
-    ".github/",
-    ".devcontainer/",
-    ".devin/",
-    ".config/",
-    "azure-templates/",
-    ".deepsource.toml",
-    ".codacy.yml",
-    ".qlty/",
-    ".markdownlint.json",
-    "codecov.yml",
-    "AGENTS.md",
-    "CLAUDE.md",
-    "REVIEW.md",
-    "benches/README.md",
-    "examples/crates-io-standalone/",
-    # Repository-only release and package-boundary checks.
-    "scripts/",
-    # Standalone parity-fixture generator (own empty [workspace] table). Kept
-    # out of the published crate; it is a dev-only offline tool, not library code.
-    "tests/reference/corinth_gif/",
-    # Standalone published-0.7.0 checkpoint fixture generator (own empty
-    # [workspace] table). Kept out of the published crate.
-    "tests/reference/neuromod_0_7_checkpoint/",
-    # Dev-only, offline, boundary-isolated NIR->neuromod interop smoke harness
-    # (own empty [workspace] table). Kept out of the published crate; it depends
-    # on nir-rs/hdf5, which neuromod must never gain.
-    "tests/reference/nir_huggingface/",
+# Ship the library, runnable targets, and fixtures used by packaged tests.
+# Keep standalone workspaces, generators, tooling and the dev pin out.
+include = [
+    "/src/**",
+    "/examples/*.rs",
+    "/benches/*.rs",
+    "/tests/*.rs",
+    "/tests/reference/hh_reference.json",
+    "/tests/reference/corinth_gif_parity.json",
+    "/tests/reference/corinth_gif_parity.NOTICE.md",
+    "/tests/reference/neuromod_0_7_checkpoint.json",
+    "/tests/reference/neuromod_0_7_replay_oracle.json",
+    "/tests/reference/neuromod_0_7_checkpoint.NOTICE.md",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE-2.0",
 ]
 repository = "https://github.com/Limen-Neural/neuromod"
 readme = "README.md"

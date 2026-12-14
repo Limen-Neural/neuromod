@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Limen-Neural/neuromod/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/Limen-Neural/neuromod/actions/workflows/ci.yml?query=branch%3Amain)
 [![Coverage](https://codecov.io/gh/Limen-Neural/neuromod/graph/badge.svg)](https://codecov.io/gh/Limen-Neural/neuromod)
+[![CodeRabbit Reviews](https://img.shields.io/coderabbit/prs/github/Limen-Neural/neuromod?labelColor=171717&color=FF570A&label=CodeRabbit+Reviews)](https://coderabbit.ai/)
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/fae94ec218cc47e4b848a473c3b46f9a)](https://app.codacy.com/gh/Limen-Neural/neuromod/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![Maintainability: Qlty](https://qlty.sh/gh/Limen-Neural/projects/neuromod/maintainability.svg)](https://qlty.sh/gh/Limen-Neural/projects/neuromod)
 [![CodeScene Average Code Health for neuromod](https://codescene.io/projects/85251/status-badges/average-code-health?component-name=Neuromod)](https://codescene.io/projects/85251/architecture/biomarkers?component=Neuromod)
@@ -101,32 +102,31 @@ This module is an upstream port of the equivalent layer from the author's `corin
 |--|--|
 | **MSRV** | **Rust 1.88.0** (`rust-version` in `Cargo.toml`; measured floor — let-chains and `f32::next_up`/`next_down`) |
 | **Edition** | 2024 |
-| **Dev pin** | [`rust-toolchain.toml`](rust-toolchain.toml) (channel `1.99.0`) |
+| **Dev pin** | [`rust-toolchain.toml`](https://github.com/Limen-Neural/neuromod/blob/main/rust-toolchain.toml) (channel `1.99.0`) |
 | **CI platforms** | **Linux**, **macOS**, and **Windows** (GitHub Actions matrix: `ubuntu-latest`, `macos-latest`, `windows-latest`) |
 
 CI installs the dev toolchain on each OS and runs a dedicated `msrv` job that installs whatever `rust-version` declares. `rust-version` may be lower than the dev pin; CI fails if it ever exceeds `rust-toolchain.toml` `channel`, and the channel must match the toolchain string in `.github/workflows/ci.yml`.
 
 ## Installation
 
-### Published crate (crates.io)
+### Version 0.8.0 on crates.io
+
+Use these dependencies once 0.8.0 is available on crates.io.
 
 ```toml
 [dependencies]
-neuromod = "0.7.0"
+neuromod = "0.8.0"
 ```
 
 Browser, Web Worker, and other supported JavaScript-hosted
 `wasm32-unknown-unknown` consumers opt into the upstream getrandom backend with
-`neuromod = { version = "0.7.0", features = ["wasm-js"] }`. Non-Web WASM
+`neuromod = { version = "0.8.0", features = ["wasm-js"] }`. Non-Web WASM
 consumers should leave this feature disabled and choose the entropy backend for
 their final application. See [the RNG guide](https://github.com/Limen-Neural/neuromod/blob/main/docs/rng.md#webassembly-entropy-backends).
 
-### Unreleased 0.8.0 checkout
+### Local checkout
 
-This README also covers the in-repository `0.8.0` candidate. The registry
-dependency above does not include the [LIF refractory period](#08--optional-lif-refractory-period).
-To try it in your own project, check out this version of the repository and
-point Cargo at that local copy. In your project's `Cargo.toml`:
+To test a release candidate before publication, point Cargo at a sibling checkout.
 
 ```toml
 [dependencies]
@@ -200,7 +200,7 @@ fn main() {
 
 ## Step Errors
 
-`step` validates the call **before** mutating the network or drawing from the random-number generator (RNG). A stimulus length mismatch, a non-finite input, a stored per-channel state vector whose length disagrees with `num_channels`, a non-finite stored predictive value, or an exhausted tick counter returns a structured [`StepError`](https://docs.rs/neuromod/latest/neuromod/enum.StepError.html) and leaves every field unchanged (failure-atomic no-op). Finite signed values still go through the existing `abs().clamp` magnitude path.
+`step` validates the call **before** mutating the network or drawing from the random-number generator (RNG). A stimulus length mismatch, a non-finite input, a stored per-channel state vector whose length disagrees with `num_channels`, a non-finite stored predictive value, or an exhausted tick counter returns a structured [`StepError`](https://docs.rs/neuromod/latest/neuromod/enum.StepError.html) and leaves every field unchanged (failure-atomic no-op). The default mode uses clamped magnitudes. In [signed mode](#08--optional-signed-lif-stimulus), negative inputs inhibit LIF neurons.
 
 A malformed self-describing checkpoint (or a hand-edited public field) can leave `predictive_state` or `input_spike_times` shorter or longer than `num_channels`. Those vectors deserialize as-is — decode never rejects them — but `step` indexes them by channel, so it returns `StepError::CheckpointShapeMismatch` (naming the offending vector) before any mutation or RNG draw rather than panicking on a short vector or silently dropping a long one mid-step. The check is limited to those two vectors; it does **not** police each neuron's `weights` / `eligibility` width, which the engine tolerates by design (see the neuron weight-width note below).
 
@@ -373,6 +373,24 @@ the real trace and weight numbers. Rationale for wiring the types in rather than
 them: [ADR 002](https://github.com/Limen-Neural/neuromod/blob/main/docs/adr/002-wire-eligibility-traces.md).
 
 ## Migration Notes
+
+### 0.8 — direct per-neuron currents
+
+`SpikingNetwork::step_with_neuron_currents` takes one finite signed current per
+LIF neuron. It bypasses channel weights, surprise and input scaling. Channel
+predictions decay toward zero and input timestamps persist. Leak, refractory
+holds, lateral inhibition and learning still apply.
+
+```rust
+use neuromod::{NeuroModulators, SpikingNetwork};
+
+let mut network = SpikingNetwork::with_dimensions(2, 0, 1);
+network.inhibition_strength = 0.0;
+network.neurons[0].refractory_steps = 1;
+let mods = NeuroModulators::default();
+assert_eq!(network.step_with_neuron_currents(&[1.0, 0.0], &mods).unwrap(), [0]);
+assert_eq!(network.step_with_neuron_currents(&[1.0, 1.0], &mods).unwrap(), [1]);
+```
 
 ### 0.8 — explicit opt-out from per-step L1 weight renormalization
 
@@ -782,7 +800,7 @@ neuromod = "0.5"
 `neuromod = "0.5"` intentionally resolves the published 0.5.x line. This
 registry-only demo does not exercise later APIs, including 0.7 checkpoint
 channel-vector validation and live `SparseGifHiddenLayer` numeric checks, or
-0.8 LIF refractory support. Use the local checkout to try unreleased APIs.
+0.8 LIF refractory support. See [Installation](#installation) for the 0.8 API.
 
 ## Maintainer release sequence
 
@@ -820,14 +838,7 @@ channel-vector validation and live `SparseGifHiddenLayer` numeric checks, or
    version = version_match.group(1)
    escaped = re.escape(version)
 
-   # Only the installation section can use the prior release during development.
    registry_example_pins = {"0.5"}
-   checkout = re.search(r"^### Unreleased 0[.]8[.]0 checkout$", readme, re.M)
-   if version == "0.8.0" and checkout:
-       published = re.search(r"^### Published crate [(]crates[.]io[)]$", readme, re.M)
-       require(published and published.end() < checkout.start(), "missing published crate section")
-       start, end = published.end(), checkout.start()
-       readme = readme[:start] + readme[start:end].replace('"0.7.0"', '"0.8.0"') + readme[end:]
    pins = set(
        re.findall(
            r'neuromod\s*=\s*(?:\{\s*version\s*=\s*)?"([^"]+)"', readme
@@ -849,20 +860,16 @@ channel-vector validation and live `SparseGifHiddenLayer` numeric checks, or
    PY
    ```
 
-2. Create the GitHub Actions environment `crates-io` with a required release reviewer and
-   prevent self-approval. This approval gate prevents tag pushers from authorizing their own
-   publish run.
-3. Configure crates.io Trusted Publishing for GitHub owner `Limen-Neural`, repository
-   `neuromod`, workflow filename `publish.yml` (enter the filename, not the path under
-   `.github/workflows/`), and the matching environment `crates-io`.
+2. Create the GitHub Actions environment `crates-io` and configure crates.io
+   Trusted Publishing for GitHub owner `Limen-Neural`, repository `neuromod`,
+   workflow filename `publish.yml` (the filename alone), and the matching environment.
    The workflow uses `rust-lang/crates-io-auth-action` and requires no long-lived registry token.
-4. Obtain separate explicit authorization before creating a release tag. Push the `vX.Y.Z`
-   tag only after the matching changelog date and clean exact-SHA release gates are complete.
+3. Push the `vX.Y.Z` tag after the matching changelog date and clean exact-SHA release gates are complete.
    The workflow requires the tag's commit to be on `main` with successful CI and rejects tags
    that are not stable `vX.Y.Z` versions matching Cargo.toml. It packages and runs
    `cargo publish --dry-run` in a job without OIDC permission, then publishes the verified
    source with a temporary token in a separate job without running project build scripts.
-5. After the authorized tag and publication, verify the registry version and archive metadata
+4. After the tag and publication, verify the registry version and archive metadata
    directly before describing that version as published.
 
 ## Development

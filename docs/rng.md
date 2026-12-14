@@ -47,6 +47,11 @@ draws as `step_with_rng`. It executes the normal runtime pipeline while
 preserving plasticity-controlled state; this preservation neither draws nor
 rewinds the caller's generator.
 
+`step_with_neuron_currents` consumes no random draws. It accepts one signed
+current per LIF neuron and preserves channel spike timestamps. Channel
+predictions decay toward zero. Normal learning and refractory countdowns
+still advance.
+
 A rejected `step_with_rng` or `step_frozen_with_rng` call returns before any
 draw, so invalid input does not advance the caller stream.
 

@@ -17,7 +17,7 @@ Browser, Web Worker, and other supported JavaScript-hosted
 
 ```toml
 [dependencies]
-neuromod = { version = "0.6", features = ["wasm-js"] }
+neuromod = { version = "0.8.0", features = ["wasm-js"] }
 ```
 
 This selects getrandom's upstream-supported `wasm_js` backend. It remains

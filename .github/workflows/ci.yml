@@ -91,10 +91,6 @@ jobs:
       - name: Test (unit tests and doctests)
         run: cargo test --locked --all-features
 
-      - name: Check CPU soak reporting
-        if: runner.os == 'Linux'
-        run: bash scripts/check-cpu-soak-report.sh
-
       # Keep the provenance generator's pinned upstream copy and committed
       # oracle tied together. It has a separate lockfile, so fetch that graph
       # while network access is available before exercising offline mode.

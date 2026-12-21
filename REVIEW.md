@@ -112,6 +112,15 @@ On Linux, `NEUROMOD_SOAK_RSS=1 cargo test soak -- --ignored --nocapture` prints
 best-effort `/proc/self/status` RSS samples. RSS is diagnostic only and is never
 asserted because allocator and operating-system behavior is not portable.
 
+To run the manual million-step engine gate on Linux, open **Actions → CI → Run
+workflow** and select the ref to test. The **Million-step CPU soak** job fails
+if the Cargo command times out after 10 minutes or does not pass exactly one
+test. Its `cpu-soak-*` artifact contains the command, tested commit, Rust
+version, fixture, command duration and status, and captured output. GNU
+`time` measures peak RSS of the soak test process (not Cargo or compilation);
+the peak is unavailable if the test never starts or is killed before the
+measurement can be written. The ordinary CI test step still runs the 10,000-step cases.
+
 Illustrative local runtimes with rustc 1.98.1 in the repository dev profile
 (engine with paired control recorded 2026-09-27; sparse GIF recorded 2026-09-22):
 

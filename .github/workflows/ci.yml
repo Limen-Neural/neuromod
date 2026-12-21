@@ -91,6 +91,10 @@ jobs:
       - name: Test (unit tests and doctests)
         run: cargo test --locked --all-features
 
+      - name: Check CPU soak reporting
+        if: runner.os == 'Linux'
+        run: bash scripts/check-cpu-soak-report.sh
+
       # Keep the provenance generator's pinned upstream copy and committed
       # oracle tied together. It has a separate lockfile, so fetch that graph
       # while network access is available before exercising offline mode.
@@ -248,6 +252,31 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo run
           cargo run --release
+
+  cpu-soak:
+    name: Million-step CPU soak
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustc --version
+
+      - name: Run and measure the million-step test
+        id: soak
+        run: bash scripts/run-cpu-soak.sh 10m "$RUNNER_TEMP/cpu-soak"
+
+      - name: Upload soak evidence
+        if: ${{ !cancelled() && steps.soak.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cpu-soak-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cpu-soak/
+          if-no-files-found: error
 
   # Dedicated MSRV job (#214): installs whatever Cargo.toml rust-version
   # declares instead of hardcoding a version, then checks and tests on it.

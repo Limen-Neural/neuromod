@@ -39,7 +39,7 @@ jobs:
           echo "No previous stable release tag is reachable from $GITHUB_REF_NAME" >&2
           exit 1
 
-      - uses: linear/linear-release-action@48a14a588ae0eb6ac3703d3fce6ef25abb1ca48d # v0
+      - uses: linear/linear-release-action@eaf8d4045a5a3c93622c61803982954f17206b2f # v0
         with:
           access_key: ${{ secrets.LINEAR_ACCESS_KEY }}
           command: sync

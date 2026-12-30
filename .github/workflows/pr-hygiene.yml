@@ -1,14 +1,16 @@
 name: PR hygiene
 
 on:
-  pull_request_target:
+  # A base-branch token is required to assign PRs. This workflow runs no PR code.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened, reopened, ready_for_review]
 
-permissions:
-  pull-requests: write
+permissions: {}
 
 jobs:
   assign-dependabot:
+    permissions:
+      pull-requests: write
     if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.user.type == 'Bot'
     runs-on: ubuntu-latest
     env:

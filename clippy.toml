@@ -1,0 +1,8 @@
+# Clippy configuration. Read by local CI and by CodeFactor's Rust engine,
+# which runs Clippy and picks up this file.
+# Landed under LIM-362: pin Clippy's MSRV to the crate's declared MSRV from
+# Cargo.toml (package.rust-version) so MSRV-sensitive lints stay in tune with
+# the supported floor instead of the development toolchain, without weakening
+# any complexity, correctness, or security lint. Keep in sync when advancing
+# the MSRV.
+msrv = "1.88.0"

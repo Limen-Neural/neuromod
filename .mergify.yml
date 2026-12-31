@@ -1,0 +1,12 @@
+# Staged under LIM-362. Replace the rollout gate only after the pilot qualifies.
+# Before activation, require approval of the current head and verified repository CI.
+merge_queue:
+  max_parallel_checks: 1
+queue_rules:
+  - name: squash
+    merge_method: squash
+    batch_size: 1
+    max_checks_retries: 0
+    queue_conditions:
+      - base = main
+      - base != main

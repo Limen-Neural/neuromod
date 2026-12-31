@@ -1,0 +1,28 @@
+name: PR hygiene
+
+on:
+  # A base-branch token is required to assign PRs. This workflow runs no PR code.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [opened, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  assign-dependabot:
+    permissions:
+      pull-requests: write
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.user.type == 'Bot'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Assign unassigned Dependabot PR
+        shell: bash
+        run: |
+          number="$(jq -r '.number' "$GITHUB_EVENT_PATH")"
+          pull="repos/$GITHUB_REPOSITORY/pulls/$number"
+          unassigned="$(gh api "$pull" --jq '.state == "open" and (.assignees | length == 0)')"
+          if [[ "$unassigned" == true ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$number/assignees" \
+              -f 'assignees[]=rmems' --silent
+          fi

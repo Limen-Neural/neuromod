@@ -31,10 +31,10 @@ jobs:
           components: clippy, rustfmt, llvm-tools-preview
 
       - name: Rust Cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # pinned (taiki-e/install-action v2)
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # pinned (taiki-e/install-action v2)
         with:
           tool: cargo-llvm-cov
 
@@ -43,7 +43,7 @@ jobs:
 
       # Generate JUnit XML via nextest ci profile (.config/nextest.toml).
       - name: Install nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # pinned (taiki-e/install-action v2)
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # pinned (taiki-e/install-action v2)
         with:
           tool: nextest
           version: '0.9.70'
@@ -59,7 +59,7 @@ jobs:
       # https://app.codecov.io/gh/Limen-Neural/neuromod for the commit report.
       - name: Upload test results to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: junit.xml
           report_type: test_results
@@ -70,7 +70,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: lcov.info
           disable_search: true
